@@ -3,7 +3,7 @@
  "name": "Pack Station",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 00:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -14,6 +14,7 @@
   "target_weight_grams",
   "tolerance_grams",
   "packs_per_carton",
+  "items_per_pack",
   "api_user",
   "last_seen",
   "enabled"
@@ -54,6 +55,14 @@
    "fieldtype": "Int",
    "label": "Packs per Carton",
    "reqd": 1
+  },
+  {
+   "fieldname": "items_per_pack",
+   "fieldtype": "Int",
+   "label": "Items per Pack",
+   "reqd": 1,
+   "default": "1",
+   "description": "Pieces in one weighed pack; the carton quantity is packs times this"
   },
   {
    "fieldname": "api_user",

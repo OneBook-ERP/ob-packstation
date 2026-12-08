@@ -63,7 +63,13 @@ class TestDoctypes(IntegrationTestCase):
 			self.make_carton("T1-0005", [500, 502], pack_count=5).insert()
 
 	def test_station_needs_positive_pack_target_and_count(self):
-		for field, value in (("packs_per_carton", 0), ("target_weight_grams", 0), ("tolerance_grams", -1)):
+		for field, value in (
+			("packs_per_carton", 0),
+			("target_weight_grams", 0),
+			("tolerance_grams", -1),
+			("items_per_pack", 0),
+			("items_per_pack", -5),
+		):
 			self.station.reload()
 			self.station.set(field, value)
 			with self.assertRaises(ValidationError):
@@ -143,9 +149,46 @@ class TestDoctypes(IntegrationTestCase):
 	def test_proof_fields_are_read_only_and_tracked(self):
 		meta = frappe.get_meta("Carton")
 		for field in ("carton_code", "station", "item", "pack_count", "total_weight_grams", "target_weight_grams",
-			"tolerance_grams", "is_partial", "closed_at", "received_at", "reprint_count", "packs"):
+			"tolerance_grams", "is_partial", "closed_at", "received_at", "reprint_count", "packs", "items_per_pack", "qty"):
 			self.assertTrue(meta.get_field(field).read_only, field)
 		self.assertTrue(meta.track_changes)
 		self.assertTrue(frappe.get_meta("Pack Station").track_changes)
 		for field in ("sequence", "weight_grams", "weighed_at"):
 			self.assertTrue(frappe.get_meta("Carton Pack").get_field(field).read_only, field)
+
+	def test_station_items_per_pack_defaults_to_one(self):
+		self.assertEqual(self.station.items_per_pack, 1)
+		self.assertEqual(frappe.get_meta("Pack Station").get_field("items_per_pack").default, "1")
+
+	def test_carton_quantity_defaults_to_packs_times_items_per_pack(self):
+		carton = self.make_carton("T1-0010", [500] * 10, items_per_pack=100).insert()
+		self.assertEqual(carton.qty, 1000)
+		self.assertEqual(self.make_carton("T1-0011", [500] * 3).insert().qty, 3)
+
+	def test_carton_quantity_must_match_packs_times_items_per_pack(self):
+		with self.assertRaises(ValidationError):
+			self.make_carton("T1-0012", [500] * 3, items_per_pack=100, qty=301).insert()
+		with self.assertRaises(ValidationError):
+			self.make_carton("T1-0013", [500] * 3, items_per_pack=0, qty=0).insert()
+
+	def test_desk_save_cannot_change_quantity_or_items_per_pack(self):
+		self.make_carton("T1-0014", [500] * 3, items_per_pack=100).insert()
+		for changes in ({"qty": 400}, {"items_per_pack": 50, "qty": 150}):
+			carton = frappe.get_doc("Carton", "T1-0014")
+			carton.update(changes)
+			with self.assertRaises(ValidationError):
+				carton.save()
+		self.assertEqual(frappe.db.get_value("Carton", "T1-0014", ["items_per_pack", "qty"]), (100, 300))
+
+	def test_migration_fills_items_per_pack_and_quantity_of_old_records(self):
+		from ob_packstation.patches.set_carton_quantities import execute
+
+		self.make_carton("T1-0015", [500] * 4).insert()
+		frappe.db.sql("update `tabCarton` set items_per_pack = 0, qty = 0 where name = 'T1-0015'")
+		frappe.db.sql("update `tabPack Station` set items_per_pack = 0 where name = 'T1'")
+		execute()
+		self.assertEqual(frappe.db.get_value("Carton", "T1-0015", ["items_per_pack", "qty"]), (1, 4))
+		self.assertEqual(frappe.db.get_value("Pack Station", "T1", "items_per_pack"), 1)
+		carton = frappe.get_doc("Carton", "T1-0015")
+		carton.status = "Voided"
+		carton.save()

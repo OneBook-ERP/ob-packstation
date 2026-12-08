@@ -8,6 +8,8 @@ IMMUTABLE_FIELDS = [
 	"station",
 	"item",
 	"pack_count",
+	"items_per_pack",
+	"qty",
 	"total_weight_grams",
 	"target_weight_grams",
 	"tolerance_grams",
@@ -22,6 +24,7 @@ class Carton(Document):
 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
 
 	def validate(self):
+		self.validate_quantity()
 		self.validate_totals()
 		self.validate_sequences()
 		self.validate_unchanged()
@@ -32,6 +35,20 @@ class Carton(Document):
 			frappe.throw(_("Total weight {0} g does not match packs total {1} g").format(self.total_weight_grams, expected_total))
 		if self.pack_count != len(self.packs):
 			frappe.throw(_("Pack count {0} does not match {1} pack rows").format(self.pack_count, len(self.packs)))
+
+	def validate_quantity(self):
+		"""Quantity is packs times items per pack; a new carton without one gets it computed."""
+		if cint(self.items_per_pack) <= 0:
+			frappe.throw(_("Items per Pack must be greater than zero"))
+		expected = cint(self.pack_count) * cint(self.items_per_pack)
+		if self.is_new() and not self.qty:
+			self.qty = expected
+		if cint(self.qty) != expected:
+			frappe.throw(
+				_("Quantity {0} does not match {1} packs of {2} items").format(
+					self.qty, self.pack_count, self.items_per_pack
+				)
+			)
 
 	def validate_sequences(self):
 		sequences = sorted(pack.sequence for pack in self.packs)

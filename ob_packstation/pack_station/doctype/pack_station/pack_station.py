@@ -11,6 +11,8 @@ class PackStation(Document):
 			frappe.throw(_("Station Code cannot be changed"), frappe.CannotChangeConstantError)
 		if (self.packs_per_carton or 0) <= 0:
 			frappe.throw(_("Packs per Carton must be greater than zero"))
+		if (self.items_per_pack or 0) <= 0:
+			frappe.throw(_("Items per Pack must be greater than zero"))
 		if (self.target_weight_grams or 0) <= 0:
 			frappe.throw(_("Target Weight must be greater than zero"))
 		if (self.tolerance_grams or 0) < 0:

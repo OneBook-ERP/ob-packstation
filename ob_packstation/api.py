@@ -5,11 +5,13 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
-LOOKUP_FIELDS = ["name", "item", "pack_count", "total_weight_grams", "closed_at", "is_partial", "status"]
+LOOKUP_FIELDS = ["name", "item", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"]
 CARTON_FIELDS = [
 	"carton_code",
 	"item",
 	"pack_count",
+	"items_per_pack",
+	"qty",
 	"total_weight_grams",
 	"target_weight_grams",
 	"tolerance_grams",
@@ -55,13 +57,32 @@ def validate_payload(payload):
 		for pack in packs
 	):
 		frappe.throw(_("Packs must be a list of objects with numeric sequence and weight_grams"), frappe.ValidationError)
+	validate_quantity(payload)
 
 
 def validate_numbers(payload):
-	"""Throw ValidationError when pack_count or total_weight_grams is present but not numeric."""
-	for field in ("pack_count", "total_weight_grams"):
+	"""Throw ValidationError when a count, weight or quantity is present but not numeric."""
+	for field in ("pack_count", "total_weight_grams", "qty"):
 		if field in payload and not is_number(payload[field]):
 			frappe.throw(_("{0} must be a number").format(field), frappe.ValidationError)
+	if "items_per_pack" in payload:
+		items = payload["items_per_pack"]
+		if not is_number(items) or items <= 0 or items != int(items):
+			frappe.throw(_("items_per_pack must be a whole number greater than zero"), frappe.ValidationError)
+
+
+def validate_quantity(payload):
+	"""Throw ValidationError unless qty equals the packs times items per pack (1 when not sent)."""
+	if "qty" not in payload:
+		return
+	expected = len(payload["packs"]) * int(payload.get("items_per_pack", 1))
+	if payload["qty"] != expected:
+		frappe.throw(
+			_("qty {0} does not match {1} packs of {2} items").format(
+				payload["qty"], len(payload["packs"]), payload.get("items_per_pack", 1)
+			),
+			frappe.ValidationError,
+		)
 
 
 def carton_exists(code) -> bool:
@@ -80,6 +101,7 @@ def get_calling_station() -> frappe._dict:
 			"target_weight_grams",
 			"tolerance_grams",
 			"packs_per_carton",
+			"items_per_pack",
 		],
 		as_dict=True,
 	)
@@ -100,6 +122,7 @@ def get_station_config() -> dict:
 		"target_weight_grams": station.target_weight_grams,
 		"tolerance_grams": station.tolerance_grams,
 		"packs_per_carton": station.packs_per_carton,
+		"items_per_pack": station.items_per_pack,
 	}
 
 
@@ -145,6 +168,11 @@ def build_review_note(payload: dict, station: frappe._dict) -> str:
 				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
 			)
 		)
+	items = payload.get("items_per_pack", 1)
+	if items != station.items_per_pack:
+		notes.append(
+			_("{0} items per pack; the station packs {1} items per pack").format(items, station.items_per_pack)
+		)
 	return "\n".join(notes)
 
 
@@ -167,6 +195,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 				for pack in payload["packs"]
 			],
 			**{field: payload.get(field) for field in CARTON_FIELDS},
+			"items_per_pack": payload.get("items_per_pack", 1),
 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
 		}
 	)
@@ -179,7 +208,8 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 
 @frappe.whitelist(allow_guest=True)
 def lookup_carton(code: str) -> dict:
-	"""Public, read-only carton summary without pack weights."""
+	"""Public, read-only carton summary without pack weights: carton_code, item_name, pack_count,
+	qty, total_weight_grams, closed_at, is_partial, status."""
 	row = frappe.db.get_value("Carton", code, LOOKUP_FIELDS, as_dict=True)
 	if not row:
 		return {}
@@ -187,6 +217,7 @@ def lookup_carton(code: str) -> dict:
 		"carton_code": row.name,
 		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
 		"pack_count": row.pack_count,
+		"qty": row.qty,
 		"total_weight_grams": row.total_weight_grams,
 		"closed_at": row.closed_at,
 		"is_partial": row.is_partial,

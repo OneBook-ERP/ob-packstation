@@ -46,6 +46,7 @@ class TestStationApi(IntegrationTestCase):
 				"target_weight_grams": 500,
 				"tolerance_grams": 10,
 				"packs_per_carton": 12,
+				"items_per_pack": 100,
 				"api_user": user,
 			}
 		).insert(ignore_permissions=True)
@@ -56,6 +57,8 @@ class TestStationApi(IntegrationTestCase):
 			"station_code": station_code,
 			"item": self.item,
 			"pack_count": len(weights),
+			"items_per_pack": 100,
+			"qty": len(weights) * 100,
 			"total_weight_grams": sum(weights),
 			"target_weight_grams": 500,
 			"tolerance_grams": 10,
@@ -79,6 +82,7 @@ class TestStationApi(IntegrationTestCase):
 				"target_weight_grams": 500,
 				"tolerance_grams": 10,
 				"packs_per_carton": 12,
+				"items_per_pack": 100,
 			},
 		)
 
@@ -181,9 +185,10 @@ class TestStationApi(IntegrationTestCase):
 		result = lookup_carton("API1-0001")
 		self.assertEqual(
 			set(result),
-			{"carton_code", "item_name", "pack_count", "total_weight_grams", "closed_at", "is_partial", "status"},
+			{"carton_code", "item_name", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"},
 		)
 		self.assertEqual(result["total_weight_grams"], 1002)
+		self.assertEqual(result["qty"], 200)
 		self.assertEqual(result["status"], "Closed")
 
 	def test_lookup_shows_voided_status(self):
@@ -292,3 +297,48 @@ class TestStationApi(IntegrationTestCase):
 		payload = self.payload()
 		payload["pack_count"] = "two"
 		self.assert_rejected_and_not_stored(payload)
+
+	def test_carton_stores_items_per_pack_and_quantity(self):
+		receive_carton(self.payload(weights=(500,) * 10))
+		carton = frappe.get_doc("Carton", "API1-0001")
+		self.assertEqual((carton.items_per_pack, carton.qty), (100, 1000))
+
+	def test_quantity_not_matching_packs_times_items_is_validation_error(self):
+		payload = self.payload()
+		payload["qty"] = 201
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_items_per_pack_must_be_a_positive_whole_number(self):
+		for value in (0, -1, 2.5, "100", True):
+			payload = self.payload()
+			payload["items_per_pack"] = value
+			payload["qty"] = 200
+			self.assert_rejected_and_not_stored(payload)
+
+	def test_non_numeric_qty_is_validation_error(self):
+		payload = self.payload()
+		payload["qty"] = "200"
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_payload_without_quantity_counts_one_item_per_pack_and_is_noted(self):
+		payload = self.payload()
+		del payload["items_per_pack"], payload["qty"]
+		self.assertTrue(receive_carton(payload)["created"])
+		carton = frappe.get_doc("Carton", "API1-0001")
+		self.assertEqual((carton.items_per_pack, carton.qty), (1, 2))
+		self.assertIn("100", carton.review_note)
+
+	def test_payload_with_item_name_snapshot_is_accepted(self):
+		payload = self.payload()
+		payload["item_name"] = "Round 500ML T/T (old name)"
+		self.assertTrue(receive_carton(payload)["created"])
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "qty"), 200)
+
+	def test_items_per_pack_differing_from_station_is_noted_for_review(self):
+		payload = self.payload(weights=(500,) * 12)
+		payload["items_per_pack"] = 50
+		payload["qty"] = 600
+		receive_carton(payload)
+		note = frappe.db.get_value("Carton", "API1-0001", "review_note")
+		self.assertIn("50", note)
+		self.assertIn("100", note)
