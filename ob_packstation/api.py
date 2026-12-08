@@ -22,6 +22,8 @@ CARTON_FIELDS = [
 
 
 REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
+# Without these a carton would publish a piece count that ignores the items in each pack.
+QUANTITY_FIELDS = ["items_per_pack", "qty"]
 
 
 def to_system_datetime(value, field):
@@ -48,6 +50,7 @@ def validate_payload(payload):
 	if not isinstance(payload, dict):
 		frappe.throw(_("Carton payload must be an object"), frappe.ValidationError)
 	missing = [field for field in REQUIRED_FIELDS if not payload.get(field)]
+	missing += [field for field in QUANTITY_FIELDS if field not in payload]
 	if missing:
 		frappe.throw(_("Carton payload is missing {0}").format(", ".join(missing)), frappe.ValidationError)
 	validate_numbers(payload)
@@ -72,14 +75,12 @@ def validate_numbers(payload):
 
 
 def validate_quantity(payload):
-	"""Throw ValidationError unless qty equals the packs times items per pack (1 when not sent)."""
-	if "qty" not in payload:
-		return
-	expected = len(payload["packs"]) * int(payload.get("items_per_pack", 1))
+	"""Throw ValidationError unless qty equals the packs times items per pack."""
+	expected = len(payload["packs"]) * int(payload["items_per_pack"])
 	if payload["qty"] != expected:
 		frappe.throw(
 			_("qty {0} does not match {1} packs of {2} items").format(
-				payload["qty"], len(payload["packs"]), payload.get("items_per_pack", 1)
+				payload["qty"], len(payload["packs"]), payload["items_per_pack"]
 			),
 			frappe.ValidationError,
 		)
@@ -168,7 +169,7 @@ def build_review_note(payload: dict, station: frappe._dict) -> str:
 				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
 			)
 		)
-	items = payload.get("items_per_pack", 1)
+	items = payload["items_per_pack"]
 	if items != station.items_per_pack:
 		notes.append(
 			_("{0} items per pack; the station packs {1} items per pack").format(items, station.items_per_pack)
@@ -195,7 +196,8 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 				for pack in payload["packs"]
 			],
 			**{field: payload.get(field) for field in CARTON_FIELDS},
-			"items_per_pack": payload.get("items_per_pack", 1),
+			"items_per_pack": int(payload["items_per_pack"]),
+			"qty": int(payload["qty"]),
 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
 		}
 	)

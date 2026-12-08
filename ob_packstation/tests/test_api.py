@@ -320,13 +320,31 @@ class TestStationApi(IntegrationTestCase):
 		payload["qty"] = "200"
 		self.assert_rejected_and_not_stored(payload)
 
-	def test_payload_without_quantity_counts_one_item_per_pack_and_is_noted(self):
+	def test_payload_without_items_per_pack_and_qty_is_refused(self):
 		payload = self.payload()
 		del payload["items_per_pack"], payload["qty"]
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_qty_without_items_per_pack_is_refused(self):
+		payload = self.payload()
+		del payload["items_per_pack"]
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_items_per_pack_without_qty_is_refused(self):
+		payload = self.payload()
+		del payload["qty"]
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_whole_float_qty_is_accepted_like_other_numbers(self):
+		payload = self.payload()
+		payload["qty"] = 200.0
 		self.assertTrue(receive_carton(payload)["created"])
-		carton = frappe.get_doc("Carton", "API1-0001")
-		self.assertEqual((carton.items_per_pack, carton.qty), (1, 2))
-		self.assertIn("100", carton.review_note)
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "qty"), 200)
+
+	def test_fractional_qty_is_refused(self):
+		payload = self.payload()
+		payload["qty"] = 200.5
+		self.assert_rejected_and_not_stored(payload)
 
 	def test_payload_with_item_name_snapshot_is_accepted(self):
 		payload = self.payload()
