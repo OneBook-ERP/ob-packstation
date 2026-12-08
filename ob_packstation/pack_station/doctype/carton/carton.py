@@ -1,13 +1,30 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint, get_datetime
+
+IMMUTABLE_FIELDS = [
+	"carton_code",
+	"station",
+	"item",
+	"pack_count",
+	"total_weight_grams",
+	"target_weight_grams",
+	"tolerance_grams",
+	"is_partial",
+	"closed_at",
+	"received_at",
+]
+IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
 
 
 class Carton(Document):
-	"""A closed carton of weighed packs."""
+	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
 
 	def validate(self):
 		self.validate_totals()
+		self.validate_sequences()
+		self.validate_unchanged()
 
 	def validate_totals(self):
 		expected_total = sum(pack.weight_grams or 0 for pack in self.packs)
@@ -15,3 +32,40 @@ class Carton(Document):
 			frappe.throw(_("Total weight {0} g does not match packs total {1} g").format(self.total_weight_grams, expected_total))
 		if self.pack_count != len(self.packs):
 			frappe.throw(_("Pack count {0} does not match {1} pack rows").format(self.pack_count, len(self.packs)))
+
+	def validate_sequences(self):
+		sequences = sorted(pack.sequence for pack in self.packs)
+		if not sequences or sequences != list(range(1, len(sequences) + 1)):
+			frappe.throw(_("Pack sequence numbers must run 1 to {0} without gaps").format(len(self.packs)))
+
+	def validate_unchanged(self):
+		"""Reject edits to the weighing record of an existing carton."""
+		before = self.get_doc_before_save()
+		if before is None or frappe.flags.in_install or frappe.flags.in_patch or frappe.flags.in_migrate:
+			return
+		changed = [field for field in IMMUTABLE_FIELDS if self.normalize(self, field) != self.normalize(before, field)]
+		if self.pack_rows(self) != self.pack_rows(before):
+			changed.append("packs")
+		if changed:
+			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+
+	@staticmethod
+	def normalize(document, field):
+		value = document.get(field)
+		fieldtype = document.meta.get_field(field).fieldtype
+		if fieldtype in ("Int", "Check"):
+			return cint(value)
+		if fieldtype == "Datetime":
+			return get_datetime(value) if value else None
+		return value or ""
+
+	@staticmethod
+	def pack_rows(document):
+		return [
+			(
+				cint(pack.sequence),
+				cint(pack.weight_grams),
+				get_datetime(pack.weighed_at) if pack.weighed_at else None,
+			)
+			for pack in document.packs
+		]

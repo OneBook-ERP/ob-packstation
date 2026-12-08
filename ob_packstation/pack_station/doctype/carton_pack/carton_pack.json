@@ -18,19 +18,22 @@
    "fieldname": "sequence",
    "fieldtype": "Int",
    "label": "Sequence",
-   "in_list_view": 1
+   "in_list_view": 1,
+   "read_only": 1
   },
   {
    "fieldname": "weight_grams",
    "fieldtype": "Int",
    "label": "Weight (g)",
-   "in_list_view": 1
+   "in_list_view": 1,
+   "read_only": 1
   },
   {
    "fieldname": "weighed_at",
    "fieldtype": "Datetime",
    "label": "Weighed At",
-   "in_list_view": 1
+   "in_list_view": 1,
+   "read_only": 1
   }
  ],
  "permissions": [],

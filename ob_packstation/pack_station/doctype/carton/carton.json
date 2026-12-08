@@ -18,6 +18,8 @@
   "target_weight_grams",
   "tolerance_grams",
   "is_partial",
+  "item_differs_from_station",
+  "review_note",
   "reprint_count",
   "closed_at",
   "received_at",
@@ -34,7 +36,8 @@
    "label": "Carton Code",
    "reqd": 1,
    "unique": 1,
-   "in_list_view": 1
+   "in_list_view": 1,
+   "read_only": 1
   },
   {
    "fieldname": "station",
@@ -42,14 +45,16 @@
    "label": "Station",
    "options": "Pack Station",
    "reqd": 1,
-   "in_list_view": 1
+   "in_list_view": 1,
+   "read_only": 1
   },
   {
    "fieldname": "item",
    "fieldtype": "Link",
    "label": "Item",
    "options": "Item",
-   "reqd": 1
+   "reqd": 1,
+   "read_only": 1
   },
   {
    "fieldname": "status",
@@ -62,27 +67,45 @@
   {
    "fieldname": "pack_count",
    "fieldtype": "Int",
-   "label": "Pack Count"
+   "label": "Pack Count",
+   "read_only": 1
   },
   {
    "fieldname": "total_weight_grams",
    "fieldtype": "Int",
-   "label": "Total Weight (g)"
+   "label": "Total Weight (g)",
+   "read_only": 1
   },
   {
    "fieldname": "target_weight_grams",
    "fieldtype": "Int",
-   "label": "Target Weight (g)"
+   "label": "Target Weight (g)",
+   "read_only": 1
   },
   {
    "fieldname": "tolerance_grams",
    "fieldtype": "Int",
-   "label": "Tolerance (g)"
+   "label": "Tolerance (g)",
+   "read_only": 1
   },
   {
    "fieldname": "is_partial",
    "fieldtype": "Check",
-   "label": "Is Partial"
+   "label": "Is Partial",
+   "read_only": 1
+  },
+  {
+   "fieldname": "item_differs_from_station",
+   "fieldtype": "Check",
+   "label": "Item Differs From Station",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "review_note",
+   "fieldtype": "Small Text",
+   "label": "Review Note",
+   "read_only": 1
   },
   {
    "fieldname": "reprint_count",
@@ -93,7 +116,8 @@
   {
    "fieldname": "closed_at",
    "fieldtype": "Datetime",
-   "label": "Closed At"
+   "label": "Closed At",
+   "read_only": 1
   },
   {
    "fieldname": "received_at",
@@ -129,7 +153,8 @@
    "fieldname": "packs",
    "fieldtype": "Table",
    "label": "Packs",
-   "options": "Carton Pack"
+   "options": "Carton Pack",
+   "read_only": 1
   }
  ],
  "permissions": [
@@ -137,13 +162,9 @@
    "role": "System Manager",
    "read": 1,
    "write": 1,
-   "create": 1,
-   "delete": 1,
    "report": 1,
    "export": 1,
-   "email": 1,
-   "print": 1,
-   "share": 1
+   "print": 1
   }
  ],
  "sort_field": "creation",
@@ -151,5 +172,6 @@
  "states": [],
  "autoname": "field:carton_code",
  "naming_rule": "By fieldname",
- "title_field": "carton_code"
+ "title_field": "carton_code",
+ "track_changes": 1
 }
