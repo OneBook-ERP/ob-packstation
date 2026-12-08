@@ -1,0 +1,96 @@
+{
+ "doctype": "DocType",
+ "name": "Pack Station",
+ "module": "Pack Station",
+ "creation": "2026-12-08 00:00:00.000000",
+ "modified": "2026-12-08 00:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "field_order": [
+  "station_code",
+  "item",
+  "target_weight_grams",
+  "tolerance_grams",
+  "packs_per_carton",
+  "api_user",
+  "last_seen",
+  "enabled"
+ ],
+ "fields": [
+  {
+   "fieldname": "station_code",
+   "fieldtype": "Data",
+   "label": "Station Code",
+   "reqd": 1,
+   "unique": 1,
+   "length": 10,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Item",
+   "options": "Item",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "target_weight_grams",
+   "fieldtype": "Int",
+   "label": "Target Weight (g)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "tolerance_grams",
+   "fieldtype": "Int",
+   "label": "Tolerance (g)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "packs_per_carton",
+   "fieldtype": "Int",
+   "label": "Packs per Carton",
+   "reqd": 1
+  },
+  {
+   "fieldname": "api_user",
+   "fieldtype": "Link",
+   "label": "API User",
+   "options": "User"
+  },
+  {
+   "fieldname": "last_seen",
+   "fieldtype": "Datetime",
+   "label": "Last Seen",
+   "read_only": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "email": 1,
+   "print": 1,
+   "share": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "field:station_code",
+ "naming_rule": "By fieldname",
+ "title_field": "station_code"
+}
