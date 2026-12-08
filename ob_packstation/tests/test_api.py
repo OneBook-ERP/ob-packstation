@@ -6,7 +6,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import get_system_timezone
 
-from ob_packstation.api import get_station_config, lookup_carton, receive_carton
+from ob_packstation.api import get_station_config, lookup_carton, receive_carton, update_reprint
 
 
 class TestStationApi(IntegrationTestCase):
@@ -98,20 +98,81 @@ class TestStationApi(IntegrationTestCase):
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
 	def test_station_cannot_post_for_another_station(self):
-		with self.assertRaises(PermissionError):
+		with self.assertRaises(frappe.PermissionError):
 			receive_carton(self.payload(station_code="API2"))
 		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
 
-	def test_item_must_match_station_item(self):
+	def test_other_existing_item_is_accepted_and_flagged(self):
 		payload = self.payload()
 		payload["item"] = self.make_item("API-OTHER-ITEM")
+		self.assertTrue(receive_carton(payload)["created"])
+		carton = frappe.get_doc("Carton", "API1-0001")
+		self.assertEqual(carton.item, "API-OTHER-ITEM")
+		self.assertTrue(carton.item_differs_from_station)
+		self.assertIn("API-OTHER-ITEM", carton.review_note)
+
+	def test_station_item_carton_is_not_flagged_for_item(self):
+		receive_carton(self.payload())
+		self.assertFalse(frappe.db.get_value("Carton", "API1-0001", "item_differs_from_station"))
+
+	def test_unknown_item_is_validation_error(self):
+		payload = self.payload()
+		payload["item"] = "NO-SUCH-ITEM"
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_station_user_disabled_is_frappe_permission_error(self):
+		frappe.db.set_value("Pack Station", "API1", "enabled", 0)
+		with self.assertRaises(frappe.PermissionError):
+			get_station_config()
+
+	def test_get_station_config_updates_last_seen_and_commits(self):
+		get_station_config()
+		self.assertTrue(frappe.db.get_value("Pack Station", "API1", "last_seen"))
+		self.assertTrue(frappe.local.flags.commit)
+
+	def test_count_not_matching_station_is_noted_for_review(self):
+		receive_carton(self.payload())
+		self.assertIn("12", frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_full_carton_has_no_review_note(self):
+		receive_carton(self.payload(weights=(500,) * 12))
+		self.assertFalse(frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_noncontiguous_sequences_are_rejected(self):
+		payload = self.payload()
+		payload["packs"][1]["sequence"] = 5
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_update_reprint_raises_count_and_is_idempotent(self):
+		receive_carton(self.payload())
+		self.assertEqual(update_reprint("API1-0001", 2), {"carton_code": "API1-0001", "reprint_count": 2})
+		self.assertEqual(update_reprint("API1-0001", 2)["reprint_count"], 2)
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "reprint_count"), 2)
+
+	def test_update_reprint_never_lowers_count(self):
+		receive_carton(self.payload())
+		update_reprint("API1-0001", 3)
+		self.assertEqual(update_reprint("API1-0001", 1)["reprint_count"], 3)
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "reprint_count"), 3)
+
+	def test_update_reprint_of_another_stations_carton_is_forbidden(self):
+		receive_carton(self.payload())
+		frappe.set_user(self.other_station.api_user)
+		with self.assertRaises(frappe.PermissionError):
+			update_reprint("API1-0001", 4)
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "reprint_count"), 0)
+
+	def test_update_reprint_validates_input(self):
+		receive_carton(self.payload())
+		for bad in ("two", -1, True, 1.5):
+			with self.assertRaises(frappe.ValidationError):
+				update_reprint("API1-0001", bad)
 		with self.assertRaises(frappe.ValidationError):
-			receive_carton(payload)
-		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
+			update_reprint("NOPE-0000", 1)
 
 	def test_user_without_station_cannot_post(self):
 		frappe.set_user("Administrator")
-		with self.assertRaises(PermissionError):
+		with self.assertRaises(frappe.PermissionError):
 			receive_carton(self.payload())
 
 	def test_lookup_exposes_no_pack_weights(self):
@@ -194,12 +255,12 @@ class TestStationApi(IntegrationTestCase):
 		self.assertEqual(result, {"carton_code": "API1-0001", "created": False})
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
-	def test_code_owned_by_another_station_is_not_leaked_or_changed(self):
+	def test_code_owned_by_another_station_is_rejected_and_unchanged(self):
 		frappe.set_user(self.other_station.api_user)
 		receive_carton(self.payload("SHARED-1", "API2"))
 		frappe.set_user(self.user)
-		result = receive_carton(self.payload("SHARED-1", "API1"))
-		self.assertEqual(result, {"carton_code": "SHARED-1", "created": False})
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(self.payload("SHARED-1", "API1"))
 		self.assertEqual(frappe.db.get_value("Carton", "SHARED-1", "station"), "API2")
 
 	def assert_rejected_and_not_stored(self, payload):

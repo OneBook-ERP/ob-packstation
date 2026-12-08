@@ -69,7 +69,7 @@ def carton_exists(code) -> bool:
 
 
 def get_calling_station() -> frappe._dict:
-	"""Pack Station linked to the session user, or PermissionError."""
+	"""Pack Station linked to the session user, or frappe.PermissionError (HTTP 403)."""
 	station = frappe.db.get_value(
 		"Pack Station",
 		{"api_user": frappe.session.user, "enabled": 1},
@@ -84,7 +84,7 @@ def get_calling_station() -> frappe._dict:
 		as_dict=True,
 	)
 	if not station:
-		raise PermissionError(_("No pack station is linked to this user"))
+		raise frappe.PermissionError(_("No pack station is linked to this user"))
 	return station
 
 
@@ -92,6 +92,7 @@ def get_calling_station() -> frappe._dict:
 def get_station_config() -> dict:
 	"""Configuration of the calling user's pack station."""
 	station = get_calling_station()
+	touch_station(station)
 	return {
 		"station_code": station.station_code,
 		"item": station.item,
@@ -109,13 +110,42 @@ def receive_carton(carton) -> dict:
 	station = get_calling_station()
 	validate_payload(payload)
 	if payload.get("station_code") != station.station_code:
-		raise PermissionError(_("Carton belongs to another pack station"))
-	if payload.get("item") != station.item:
-		frappe.throw(_("Carton item does not match the station item"), frappe.ValidationError)
+		raise frappe.PermissionError(_("Carton belongs to another pack station"))
+	if not frappe.db.exists("Item", payload["item"]):
+		frappe.throw(_("Item {0} does not exist").format(payload["item"]), frappe.ValidationError)
 	code = payload["carton_code"]
 	created = not carton_exists(code) and insert_carton(payload, station)
-	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime())
+	if not created:
+		validate_owner(code, station)
+	touch_station(station)
 	return {"carton_code": code, "created": bool(created)}
+
+
+def touch_station(station: frappe._dict):
+	"""Record contact; the flag makes Frappe commit even for a GET request."""
+	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime())
+	frappe.flags.commit = True
+
+
+def validate_owner(code, station: frappe._dict):
+	"""Throw ValidationError when the carton code already belongs to another station."""
+	if frappe.db.get_value("Carton", code, "station") != station.name:
+		frappe.throw(_("Carton code {0} is already in use").format(code), frappe.ValidationError)
+
+
+def build_review_note(payload: dict, station: frappe._dict) -> str:
+	"""Reasons a person should look at this carton; empty when it looks normal."""
+	notes = []
+	if payload["item"] != station.item:
+		notes.append(_("Carton item {0} differs from the station item {1}").format(payload["item"], station.item))
+	is_full = len(payload["packs"]) == station.packs_per_carton
+	if bool(payload.get("is_partial")) == is_full:
+		notes.append(
+			_("{0} packs with is_partial={1}; the station packs {2} per carton").format(
+				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
+			)
+		)
+	return "\n".join(notes)
 
 
 def insert_carton(payload: dict, station: frappe._dict) -> bool:
@@ -125,6 +155,8 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			"doctype": "Carton",
 			"station": station.name,
 			"status": "Closed",
+			"item_differs_from_station": int(payload["item"] != station.item),
+			"review_note": build_review_note(payload, station),
 			"received_at": now_datetime(),
 			"packs": [
 				{
@@ -160,3 +192,22 @@ def lookup_carton(code: str) -> dict:
 		"is_partial": row.is_partial,
 		"status": row.status,
 	}
+
+
+
+@frappe.whitelist()
+def update_reprint(carton_code, reprint_count) -> dict:
+	"""Raise the reprint count of the station's own carton; lower or equal values change nothing."""
+	station = get_calling_station()
+	if not is_number(reprint_count) or reprint_count < 0 or reprint_count != int(reprint_count):
+		frappe.throw(_("reprint_count must be a whole number of zero or more"), frappe.ValidationError)
+	row = frappe.db.get_value("Carton", carton_code, ["station", "reprint_count"], as_dict=True)
+	if not row:
+		frappe.throw(_("Carton {0} does not exist").format(carton_code), frappe.ValidationError)
+	if row.station != station.name:
+		raise frappe.PermissionError(_("Carton belongs to another pack station"))
+	stored = max(row.reprint_count or 0, int(reprint_count))
+	if stored != (row.reprint_count or 0):
+		frappe.db.set_value("Carton", carton_code, "reprint_count", stored)
+	touch_station(station)
+	return {"carton_code": carton_code, "reprint_count": stored}
