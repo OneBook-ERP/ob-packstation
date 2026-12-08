@@ -22,6 +22,14 @@ Set `erp_url` in the station config to an `https://` address everywhere except t
 
 Cartons are the proof record: weights, counts, item and times are read-only, cannot be deleted by any role, and every desk change to a Pack Station or Carton is tracked in its version history.
 
+### Pack Operators
+
+A Pack Operator (Operator or Supervisor) logs in at a station by tapping their name and entering a 4 to 6 digit PIN, or by scanning their ID badge.
+Set the PIN and badge with **Set PIN** / **Set Badge** on the operator form (System Manager only, `set_pin` / `set_badge`, POST only); only salted PBKDF2-SHA256 hashes (200,000 iterations) are stored, never the PIN or the badge code, and the hashes are hidden fields no role can read in the desk.
+Untick **All Stations** to list the stations an operator may use. Operators cannot be deleted: untick **Enabled**; stations drop them at their next config pull.
+Stations fetch their operators with `get_station_operators` (station API user only), cache them and check PINs offline. Each Carton records who packed it (`operator`, logged in when it opened) and who closed it (`closed_by`); both are read-only. An operator id the ERP does not know is left out of the link and noted for review, never refused.
+A short PIN can be brute-forced from its hash by anyone holding a station's database: treat a lost station like a lost key and change the PINs of its operators.
+
 ### Contributing
 
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:

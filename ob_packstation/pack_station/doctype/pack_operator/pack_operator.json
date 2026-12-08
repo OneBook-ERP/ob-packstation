@@ -1,0 +1,179 @@
+{
+ "doctype": "DocType",
+ "name": "Pack Operator",
+ "module": "Pack Station",
+ "creation": "2026-12-08 00:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "field_order": [
+  "operator_id",
+  "full_name",
+  "role",
+  "enabled",
+  "stations_section",
+  "all_stations",
+  "stations",
+  "login_section",
+  "pin_set",
+  "pin_changed_at",
+  "badge_set",
+  "badge_changed_at",
+  "pin_hash",
+  "pin_salt",
+  "pin_iterations",
+  "badge_hash"
+ ],
+ "fields": [
+  {
+   "fieldname": "operator_id",
+   "fieldtype": "Data",
+   "label": "Operator ID",
+   "reqd": 1,
+   "unique": 1,
+   "length": 40,
+   "in_list_view": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "full_name",
+   "fieldtype": "Data",
+   "label": "Full Name",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "Shown on the station login tiles"
+  },
+  {
+   "fieldname": "role",
+   "fieldtype": "Select",
+   "label": "Role",
+   "options": "Operator\nSupervisor",
+   "default": "Operator",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "A supervisor may switch items and skip a label that did not print"
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "in_list_view": 1,
+   "description": "Operators are never deleted: untick to stop logins (stations drop them at their next config pull)"
+  },
+  {
+   "fieldname": "stations_section",
+   "fieldtype": "Section Break",
+   "label": "Stations"
+  },
+  {
+   "fieldname": "all_stations",
+   "fieldtype": "Check",
+   "label": "All Stations",
+   "default": "1"
+  },
+  {
+   "fieldname": "stations",
+   "fieldtype": "Table",
+   "label": "Allowed Stations",
+   "options": "Pack Operator Station",
+   "depends_on": "eval:!doc.all_stations"
+  },
+  {
+   "fieldname": "login_section",
+   "fieldtype": "Section Break",
+   "label": "Login",
+   "description": "Use Set PIN and Set Badge in the menu. PINs and badge codes are stored only as salted hashes."
+  },
+  {
+   "fieldname": "pin_set",
+   "fieldtype": "Check",
+   "label": "PIN Set",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pin_changed_at",
+   "fieldtype": "Datetime",
+   "label": "PIN Changed At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "badge_set",
+   "fieldtype": "Check",
+   "label": "Badge Set",
+   "read_only": 1
+  },
+  {
+   "fieldname": "badge_changed_at",
+   "fieldtype": "Datetime",
+   "label": "Badge Changed At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pin_hash",
+   "fieldtype": "Data",
+   "label": "PIN Hash",
+   "hidden": 1,
+   "read_only": 1,
+   "permlevel": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "report_hide": 1
+  },
+  {
+   "fieldname": "pin_salt",
+   "fieldtype": "Data",
+   "label": "PIN Salt",
+   "hidden": 1,
+   "read_only": 1,
+   "permlevel": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "report_hide": 1
+  },
+  {
+   "fieldname": "pin_iterations",
+   "fieldtype": "Int",
+   "label": "PIN Iterations",
+   "hidden": 1,
+   "read_only": 1,
+   "permlevel": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "report_hide": 1
+  },
+  {
+   "fieldname": "badge_hash",
+   "fieldtype": "Data",
+   "label": "Badge Hash",
+   "hidden": 1,
+   "read_only": 1,
+   "permlevel": 1,
+   "unique": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "report_hide": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 0,
+   "report": 1,
+   "print": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "field:operator_id",
+ "naming_rule": "By fieldname",
+ "title_field": "full_name",
+ "show_title_field_in_link": 1,
+ "track_changes": 1
+}

@@ -5,6 +5,8 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
+from ob_packstation import credentials
+
 LOOKUP_FIELDS = ["name", "item", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"]
 CARTON_FIELDS = [
 	"carton_code",
@@ -19,6 +21,9 @@ CARTON_FIELDS = [
 	"closed_at",
 	"reprint_count",
 ]
+# Who packed (logged in when the carton opened) and who closed it; optional for older stations.
+OPERATOR_FIELDS = {"operator_id": "operator", "closed_by_id": "closed_by"}
+OPERATOR_KEYS = ["operator_id", "full_name", "role", "pin_salt", "pin_iterations", "pin_hash", "badge_hash"]
 
 
 REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
@@ -61,6 +66,10 @@ def validate_payload(payload):
 	):
 		frappe.throw(_("Packs must be a list of objects with numeric sequence and weight_grams"), frappe.ValidationError)
 	validate_quantity(payload)
+	for field in OPERATOR_FIELDS:
+		value = payload.get(field)
+		if value is not None and not isinstance(value, str):
+			frappe.throw(_("{0} must be text").format(field), frappe.ValidationError)
 
 
 def validate_numbers(payload):
@@ -217,13 +226,16 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 
 	An item not listed for the station is stored and flagged for review, never rejected."""
 	listed = next((row for row in station_items(station) if row["item"] == payload["item"]), None)
+	operators, unknown = carton_operators(payload)
+	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown]))
 	document = frappe.get_doc(
 		{
 			"doctype": "Carton",
 			"station": station.name,
 			"status": "Closed",
 			"item_differs_from_station": int(listed is None),
-			"review_note": build_review_note(payload, station, listed),
+			"review_note": note,
+			**operators,
 			"received_at": now_datetime(),
 			"packs": [
 				{
@@ -244,6 +256,102 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 	except DuplicateEntryError:
 		return False
 	return True
+
+
+def carton_operators(payload: dict) -> tuple[dict, list[str]]:
+	"""Carton link values for the operators the station recorded, and notes for unknown ones.
+
+	A carton is proof of packing: an operator id the ERP does not know is never a reason to
+	refuse it; it stays out of the link and is noted for review."""
+	links, notes = {}, []
+	for key, field in OPERATOR_FIELDS.items():
+		operator = payload.get(key)
+		if not operator:
+			continue
+		if frappe.db.exists("Pack Operator", operator):
+			links[field] = operator
+		else:
+			notes.append(_("{0} {1} is not a Pack Operator").format(key, operator))
+	return links, notes
+
+
+@frappe.whitelist(methods=["POST"])
+def set_pin(operator, pin) -> dict:
+	"""Set an operator's PIN (4 to 6 digits); only its salted hash is stored. System Manager only."""
+	frappe.only_for("System Manager")
+	credentials.require_pin(pin)
+	name = require_operator(operator)
+	salt = credentials.new_salt()
+	frappe.db.set_value(
+		"Pack Operator",
+		name,
+		{
+			"pin_salt": salt,
+			"pin_iterations": credentials.ITERATIONS,
+			"pin_hash": credentials.pbkdf2(pin, salt),
+			"pin_set": 1,
+			"pin_changed_at": now_datetime(),
+		},
+	)
+	frappe.get_doc("Pack Operator", name).add_comment("Info", _("PIN changed"))
+	return {"operator": name, "pin_set": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_badge(operator, badge_code) -> dict:
+	"""Set (or with an empty code remove) an operator's badge; only its hash is stored and each
+	badge belongs to one operator. System Manager only."""
+	frappe.only_for("System Manager")
+	name = require_operator(operator)
+	digest = None
+	if badge_code != "":
+		digest = credentials.badge_hash(credentials.require_badge(badge_code))
+		if frappe.db.exists("Pack Operator", {"badge_hash": digest, "name": ["!=", name]}):
+			frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
+	frappe.db.set_value(
+		"Pack Operator",
+		name,
+		{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
+	)
+	frappe.get_doc("Pack Operator", name).add_comment("Info", _("Badge changed") if digest else _("Badge removed"))
+	return {"operator": name, "badge_set": digest is not None}
+
+
+def require_operator(operator) -> str:
+	if not isinstance(operator, str) or not frappe.db.exists("Pack Operator", operator):
+		raise frappe.DoesNotExistError(_("Pack Operator {0} not found").format(operator))
+	return operator
+
+
+@frappe.whitelist()
+def get_station_operators() -> dict:
+	"""Enabled operators allowed at the calling station, with the hashes the station needs to
+	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out."""
+	station = get_calling_station()
+	allowed_here = set(
+		frappe.get_all(
+			"Pack Operator Station",
+			filters={"parenttype": "Pack Operator", "parentfield": "stations", "station": station.name},
+			pluck="parent",
+		)
+	)
+	rows = frappe.get_all(
+		"Pack Operator",
+		filters={"enabled": 1},
+		fields=["name", "all_stations", *OPERATOR_KEYS],
+		order_by="full_name asc",
+	)
+	operators = [
+		{key: row.get(key) or None for key in OPERATOR_KEYS}
+		for row in rows
+		if (row.all_stations or row.name in allowed_here) and (row.pin_hash or row.badge_hash)
+	]
+	touch_station(station)
+	return {
+		"operators": operators,
+		"badge_salt": credentials.badge_salt(),
+		"badge_iterations": credentials.ITERATIONS,
+	}
 
 
 @frappe.whitelist(allow_guest=True)

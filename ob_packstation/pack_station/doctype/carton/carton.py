@@ -16,6 +16,8 @@ IMMUTABLE_FIELDS = [
 	"is_partial",
 	"closed_at",
 	"received_at",
+	"operator",
+	"closed_by",
 ]
 IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
 

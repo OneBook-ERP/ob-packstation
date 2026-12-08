@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -13,6 +13,8 @@
   "station",
   "item",
   "status",
+  "operator",
+  "closed_by",
   "pack_count",
   "items_per_pack",
   "qty",
@@ -65,6 +67,21 @@
    "options": "Closed\nVoided",
    "default": "Closed",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "operator",
+   "fieldtype": "Link",
+   "label": "Packed By",
+   "options": "Pack Operator",
+   "read_only": 1,
+   "description": "Operator logged in when the carton opened"
+  },
+  {
+   "fieldname": "closed_by",
+   "fieldtype": "Link",
+   "label": "Closed By",
+   "options": "Pack Operator",
+   "read_only": 1
   },
   {
    "fieldname": "pack_count",
