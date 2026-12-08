@@ -8,11 +8,23 @@ class TestStationApi(IntegrationTestCase):
 	def setUp(self):
 		self.addCleanup(frappe.db.rollback)
 		self.addCleanup(frappe.set_user, "Administrator")
-		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]
+		self.item = self.make_item("API-TEST-ITEM")
 		self.user = self.make_user("station-api-t1@example.com")
 		self.station = self.make_station("API1", self.user)
 		self.other_station = self.make_station("API2", self.make_user("station-api-t2@example.com"))
 		frappe.set_user(self.user)
+
+	def make_item(self, code):
+		return frappe.get_doc(
+			{
+				"doctype": "Item",
+				"item_code": code,
+				"item_name": code,
+				"item_group": frappe.db.get_value("Item Group", {"is_group": 0}, "name"),
+				"stock_uom": "Nos",
+				"gst_hsn_code": frappe.db.get_value("GST HSN Code", {}, "name"),
+			}
+		).insert(ignore_permissions=True).name
 
 	def make_user(self, email):
 		frappe.get_doc(
@@ -83,6 +95,13 @@ class TestStationApi(IntegrationTestCase):
 	def test_station_cannot_post_for_another_station(self):
 		with self.assertRaises(PermissionError):
 			receive_carton(self.payload(station_code="API2"))
+		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
+
+	def test_item_must_match_station_item(self):
+		payload = self.payload()
+		payload["item"] = self.make_item("API-OTHER-ITEM")
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
 		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
 
 	def test_user_without_station_cannot_post(self):

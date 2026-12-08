@@ -58,6 +58,8 @@ def receive_carton(carton: dict) -> dict:
 	station = get_calling_station()
 	if payload.get("station_code") != station.station_code:
 		raise PermissionError(_("Carton belongs to another pack station"))
+	if payload.get("item") != station.item:
+		frappe.throw(_("Carton item does not match the station item"), frappe.ValidationError)
 	code = payload["carton_code"]
 	created = not frappe.db.exists("Carton", code) and insert_carton(payload, station)
 	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime())
