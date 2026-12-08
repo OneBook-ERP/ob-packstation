@@ -1,0 +1,70 @@
+{
+ "doctype": "DocType",
+ "name": "Pack Station Item",
+ "module": "Pack Station",
+ "creation": "2026-12-08 00:00:00.000000",
+ "modified": "2026-12-08 16:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "field_order": [
+  "item",
+  "target_weight_grams",
+  "tolerance_grams",
+  "packs_per_carton",
+  "items_per_pack",
+  "enabled"
+ ],
+ "fields": [
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Item",
+   "options": "Item",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "target_weight_grams",
+   "fieldtype": "Int",
+   "label": "Target Weight (g)",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "tolerance_grams",
+   "fieldtype": "Int",
+   "label": "Tolerance (g)",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "packs_per_carton",
+   "fieldtype": "Int",
+   "label": "Packs per Carton",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "items_per_pack",
+   "fieldtype": "Int",
+   "label": "Items per Pack",
+   "reqd": 1,
+   "default": "1",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1
+}

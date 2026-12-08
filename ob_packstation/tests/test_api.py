@@ -71,20 +71,108 @@ class TestStationApi(IntegrationTestCase):
 			],
 		}
 
+	def default_item_config(self):
+		return {
+			"item": self.item,
+			"item_name": frappe.db.get_value("Item", self.item, "item_name"),
+			"target_weight_grams": 500,
+			"tolerance_grams": 10,
+			"packs_per_carton": 12,
+			"items_per_pack": 100,
+		}
+
+	def add_station_item(self, item, enabled=1, **values):
+		frappe.set_user("Administrator")
+		station = frappe.get_doc("Pack Station", "API1")
+		row = {
+			"item": item,
+			"target_weight_grams": 4500,
+			"tolerance_grams": 100,
+			"packs_per_carton": 6,
+			"items_per_pack": 24,
+			"enabled": enabled,
+		}
+		row.update(values)
+		station.append("items", row)
+		station.save(ignore_permissions=True)
+		frappe.set_user(self.user)
+		return row
+
 	def test_get_station_config_returns_item_master_values(self):
 		config = get_station_config()
 		self.assertEqual(
 			config,
 			{
 				"station_code": "API1",
-				"item": self.item,
-				"item_name": frappe.db.get_value("Item", self.item, "item_name"),
-				"target_weight_grams": 500,
-				"tolerance_grams": 10,
-				"packs_per_carton": 12,
-				"items_per_pack": 100,
+				**self.default_item_config(),
+				"default_item": self.item,
+				"items": [self.default_item_config()],
 			},
 		)
+
+	def test_get_station_config_lists_enabled_items_after_the_default_and_keeps_the_old_keys(self):
+		second = self.make_item("API-SECOND-ITEM")
+		self.add_station_item(second)
+		self.add_station_item(self.make_item("API-DISABLED-ITEM"), enabled=0)
+		config = get_station_config()
+		self.assertEqual(config["default_item"], self.item)
+		self.assertEqual(
+			config["items"],
+			[
+				self.default_item_config(),
+				{
+					"item": second,
+					"item_name": second,
+					"target_weight_grams": 4500,
+					"tolerance_grams": 100,
+					"packs_per_carton": 6,
+					"items_per_pack": 24,
+				},
+			],
+		)
+		for key, value in self.default_item_config().items():
+			self.assertEqual(config[key], value, key)
+
+	def test_items_whose_item_master_is_disabled_are_not_listed(self):
+		second = self.make_item("API-RETIRED-ITEM")
+		self.add_station_item(second)
+		frappe.db.set_value("Item", second, "disabled", 1)
+		self.assertEqual([row["item"] for row in get_station_config()["items"]], [self.item])
+
+	def test_carton_of_a_listed_item_is_accepted_without_a_flag_and_checked_against_its_row(self):
+		second = self.make_item("API-SECOND-ITEM")
+		self.add_station_item(second)
+		payload = self.payload(weights=(4500,) * 6)
+		payload.update(item=second, items_per_pack=24, qty=144, target_weight_grams=4500, tolerance_grams=100)
+		self.assertTrue(receive_carton(payload)["created"])
+		carton = frappe.get_doc("Carton", "API1-0001")
+		self.assertEqual((carton.item, carton.target_weight_grams, carton.tolerance_grams), (second, 4500, 100))
+		self.assertEqual((carton.items_per_pack, carton.qty), (24, 144))
+		self.assertFalse(carton.item_differs_from_station)
+		self.assertFalse(carton.review_note)
+
+	def test_partial_carton_of_a_listed_item_is_noted_against_its_row_count(self):
+		second = self.make_item("API-SECOND-ITEM")
+		self.add_station_item(second)
+		payload = self.payload(weights=(4500,) * 6)
+		payload.update(item=second, items_per_pack=24, qty=144, is_partial=1)
+		receive_carton(payload)
+		self.assertIn("6", frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_carton_of_a_disabled_listed_item_is_accepted_and_flagged(self):
+		second = self.make_item("API-PAUSED-ITEM")
+		self.add_station_item(second, enabled=0)
+		payload = self.payload()
+		payload["item"] = second
+		self.assertTrue(receive_carton(payload)["created"])
+		carton = frappe.get_doc("Carton", "API1-0001")
+		self.assertTrue(carton.item_differs_from_station)
+		self.assertIn("API-PAUSED-ITEM", carton.review_note)
+
+	def test_payload_with_packs_per_carton_snapshot_is_accepted(self):
+		payload = self.payload()
+		payload["packs_per_carton"] = 12
+		self.assertTrue(receive_carton(payload)["created"])
 
 	def test_receive_carton_creates_record_and_touches_station(self):
 		result = receive_carton(self.payload())

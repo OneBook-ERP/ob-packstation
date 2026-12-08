@@ -192,3 +192,77 @@ class TestDoctypes(IntegrationTestCase):
 		carton = frappe.get_doc("Carton", "T1-0015")
 		carton.status = "Voided"
 		carton.save()
+
+	def station_with_row(self, **values):
+		row = {
+			"item": self.other_item(),
+			"target_weight_grams": 4500,
+			"tolerance_grams": 100,
+			"packs_per_carton": 6,
+			"items_per_pack": 24,
+		}
+		row.update(values)
+		station = frappe.get_doc("Pack Station", "T1")
+		station.append("items", row)
+		return station
+
+	def other_item(self, index=0):
+		return frappe.get_all("Item", filters={"name": ["!=", self.item]}, limit=index + 1, pluck="name")[index]
+
+	def test_station_items_are_a_child_table_of_item_settings(self):
+		station = self.station_with_row()
+		station.save()
+		station.reload()
+		self.assertEqual(len(station.items), 1)
+		row = station.items[0]
+		self.assertEqual((row.target_weight_grams, row.tolerance_grams, row.packs_per_carton, row.items_per_pack), (4500, 100, 6, 24))
+		self.assertEqual(row.enabled, 1)
+		meta = frappe.get_meta("Pack Station Item")
+		self.assertTrue(meta.istable)
+		self.assertEqual(meta.get_field("item").options, "Item")
+		self.assertEqual(frappe.get_meta("Pack Station").get_field("items").options, "Pack Station Item")
+
+	def test_station_item_rows_are_validated_like_the_station_settings(self):
+		for values in (
+			{"target_weight_grams": 0},
+			{"target_weight_grams": -5},
+			{"tolerance_grams": 0},
+			{"tolerance_grams": -1},
+			{"tolerance_grams": 4500},
+			{"tolerance_grams": 5000},
+			{"items_per_pack": 0},
+			{"packs_per_carton": 0},
+			{"packs_per_carton": -2},
+		):
+			with self.assertRaises(ValidationError, msg=str(values)):
+				self.station_with_row(**values).save()
+			self.assertFalse(frappe.get_all("Pack Station Item", filters={"parent": "T1"}))
+
+	def test_an_item_is_listed_once_per_station(self):
+		station = self.station_with_row()
+		station.append("items", dict(station.items[0].as_dict(), name=None, idx=None))
+		with self.assertRaises(ValidationError):
+			station.save()
+		with self.assertRaises(ValidationError):
+			self.station_with_row(item=self.item).save()
+
+	def test_a_station_item_must_exist(self):
+		with self.assertRaises(ValidationError):
+			self.station_with_row(item="NO-SUCH-ITEM-T16").save()
+
+	def test_the_same_item_may_be_listed_on_two_stations(self):
+		self.station_with_row().save()
+		second = frappe.get_doc(
+			{
+				"doctype": "Pack Station",
+				"station_code": "T4",
+				"item": self.item,
+				"target_weight_grams": 500,
+				"tolerance_grams": 10,
+				"packs_per_carton": 12,
+				"items": [{"item": self.other_item(), "target_weight_grams": 400, "tolerance_grams": 5,
+					"packs_per_carton": 8, "items_per_pack": 1}],
+			}
+		).insert()
+		self.assertEqual(len(second.items), 1)
+

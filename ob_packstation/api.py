@@ -111,19 +111,46 @@ def get_calling_station() -> frappe._dict:
 	return station
 
 
+ITEM_SETTINGS = ["target_weight_grams", "tolerance_grams", "packs_per_carton", "items_per_pack"]
+
+
+def item_config(row) -> dict:
+	"""One item the station may pack, in the shape of the old single-item config."""
+	return {
+		"item": row.item,
+		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
+		**{field: row.get(field) for field in ITEM_SETTINGS},
+	}
+
+
+def station_items(station: frappe._dict) -> list[dict]:
+	"""The default item first, then the enabled rows whose Item is not disabled, in table order."""
+	rows = frappe.get_all(
+		"Pack Station Item",
+		filters={"parent": station.name, "parenttype": "Pack Station", "parentfield": "items", "enabled": 1},
+		fields=["item", *ITEM_SETTINGS],
+		order_by="idx asc",
+	)
+	listed = [item_config(station)]
+	for row in rows:
+		if row.item != station.item and not frappe.db.get_value("Item", row.item, "disabled"):
+			listed.append(item_config(row))
+	return listed
+
+
 @frappe.whitelist()
 def get_station_config() -> dict:
-	"""Configuration of the calling user's pack station."""
+	"""Configuration of the calling user's pack station.
+
+	The top-level item keys describe the default item, as before the station could switch items;
+	items lists every item the operator may pick (the default first)."""
 	station = get_calling_station()
 	touch_station(station)
 	return {
 		"station_code": station.station_code,
-		"item": station.item,
-		"item_name": frappe.db.get_value("Item", station.item, "item_name"),
-		"target_weight_grams": station.target_weight_grams,
-		"tolerance_grams": station.tolerance_grams,
-		"packs_per_carton": station.packs_per_carton,
-		"items_per_pack": station.items_per_pack,
+		**item_config(station),
+		"default_item": station.item,
+		"items": station_items(station),
 	}
 
 
@@ -157,35 +184,46 @@ def validate_owner(code, station: frappe._dict):
 		frappe.throw(_("Carton code {0} is already in use").format(code), frappe.ValidationError)
 
 
-def build_review_note(payload: dict, station: frappe._dict) -> str:
-	"""Reasons a person should look at this carton; empty when it looks normal."""
+def build_review_note(payload: dict, station: frappe._dict, listed: dict | None) -> str:
+	"""Reasons a person should look at this carton; empty when it looks normal.
+
+	A carton of a listed item is checked against that item's settings; any other item is noted
+	and checked against the default item's settings."""
 	notes = []
-	if payload["item"] != station.item:
-		notes.append(_("Carton item {0} differs from the station item {1}").format(payload["item"], station.item))
-	is_full = len(payload["packs"]) == station.packs_per_carton
+	settings = listed or item_config(station)
+	if listed is None:
+		notes.append(
+			_("Carton item {0} is not one of the items of station {1} (default item {2})").format(
+				payload["item"], station.station_code, station.item
+			)
+		)
+	is_full = len(payload["packs"]) == settings["packs_per_carton"]
 	if bool(payload.get("is_partial")) == is_full:
 		notes.append(
 			_("{0} packs with is_partial={1}; the station packs {2} per carton").format(
-				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
+				len(payload["packs"]), int(bool(payload.get("is_partial"))), settings["packs_per_carton"]
 			)
 		)
 	items = payload["items_per_pack"]
-	if items != station.items_per_pack:
+	if items != settings["items_per_pack"]:
 		notes.append(
-			_("{0} items per pack; the station packs {1} items per pack").format(items, station.items_per_pack)
+			_("{0} items per pack; the station packs {1} items per pack").format(items, settings["items_per_pack"])
 		)
 	return "\n".join(notes)
 
 
 def insert_carton(payload: dict, station: frappe._dict) -> bool:
-	"""Insert the carton; False when a concurrent post already created it."""
+	"""Insert the carton; False when a concurrent post already created it.
+
+	An item not listed for the station is stored and flagged for review, never rejected."""
+	listed = next((row for row in station_items(station) if row["item"] == payload["item"]), None)
 	document = frappe.get_doc(
 		{
 			"doctype": "Carton",
 			"station": station.name,
 			"status": "Closed",
-			"item_differs_from_station": int(payload["item"] != station.item),
-			"review_note": build_review_note(payload, station),
+			"item_differs_from_station": int(listed is None),
+			"review_note": build_review_note(payload, station, listed),
 			"received_at": now_datetime(),
 			"packs": [
 				{

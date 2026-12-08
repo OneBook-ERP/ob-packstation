@@ -3,7 +3,7 @@
  "name": "Pack Station",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 16:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -15,6 +15,8 @@
   "tolerance_grams",
   "packs_per_carton",
   "items_per_pack",
+  "other_items_section",
+  "items",
   "api_user",
   "last_seen",
   "enabled"
@@ -63,6 +65,18 @@
    "reqd": 1,
    "default": "1",
    "description": "Pieces in one weighed pack; the carton quantity is packs times this"
+  },
+  {
+   "fieldname": "other_items_section",
+   "fieldtype": "Section Break",
+   "label": "Other Items",
+   "description": "Further items the operator may switch to between cartons. The item above is the default."
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Pack Station Item"
   },
   {
    "fieldname": "api_user",
