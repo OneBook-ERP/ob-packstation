@@ -189,7 +189,7 @@ class TestStationApi(IntegrationTestCase):
 
 	def test_duplicate_race_returns_not_created(self):
 		receive_carton(self.payload())
-		with patch.object(frappe.db, "exists", return_value=False):
+		with patch("ob_packstation.api.carton_exists", return_value=False):
 			result = receive_carton(self.payload())
 		self.assertEqual(result, {"carton_code": "API1-0001", "created": False})
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
@@ -201,3 +201,33 @@ class TestStationApi(IntegrationTestCase):
 		result = receive_carton(self.payload("SHARED-1", "API1"))
 		self.assertEqual(result, {"carton_code": "SHARED-1", "created": False})
 		self.assertEqual(frappe.db.get_value("Carton", "SHARED-1", "station"), "API2")
+
+	def assert_rejected_and_not_stored(self, payload):
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
+		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
+
+	def test_bad_closed_at_is_validation_error(self):
+		payload = self.payload()
+		payload["closed_at"] = "not-a-date"
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_non_string_closed_at_is_validation_error(self):
+		payload = self.payload()
+		payload["closed_at"] = 12345
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_bad_weighed_at_is_validation_error(self):
+		payload = self.payload()
+		payload["packs"][0]["weighed_at"] = "not-a-date"
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_string_weight_is_validation_error(self):
+		payload = self.payload()
+		payload["packs"][0]["weight_grams"] = "500"
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_non_numeric_pack_count_is_validation_error(self):
+		payload = self.payload()
+		payload["pack_count"] = "two"
+		self.assert_rejected_and_not_stored(payload)
