@@ -1,5 +1,10 @@
+import datetime
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import get_system_timezone
 
 from ob_packstation.api import get_station_config, lookup_carton, receive_carton
 
@@ -129,3 +134,70 @@ class TestStationApi(IntegrationTestCase):
 	def test_lookup_unknown_code_returns_empty(self):
 		frappe.set_user("Guest")
 		self.assertEqual(lookup_carton("NOPE-0000"), {})
+
+	def stored_closed_at(self, closed_at):
+		payload = self.payload()
+		payload["closed_at"] = closed_at
+		receive_carton(payload)
+		return frappe.db.get_value("Carton", "API1-0001", "closed_at")
+
+	def expected_system_time(self):
+		utc = datetime.datetime(2026, 12, 8, 10, 30, tzinfo=datetime.UTC)
+		return utc.astimezone(ZoneInfo(get_system_timezone())).replace(tzinfo=None)
+
+	def test_utc_offset_timestamp_is_stored_in_system_timezone(self):
+		self.assertEqual(self.stored_closed_at("2026-12-08T10:30:00.000000+00:00"), self.expected_system_time())
+
+	def test_zulu_timestamp_is_stored_in_system_timezone(self):
+		self.assertEqual(self.stored_closed_at("2026-12-08T10:30:00Z"), self.expected_system_time())
+
+	def test_pack_weighed_at_is_converted_to_system_timezone(self):
+		payload = self.payload()
+		payload["packs"][0]["weighed_at"] = "2026-12-08T10:30:00+00:00"
+		receive_carton(payload)
+		stored = frappe.db.get_value("Carton Pack", {"parent": "API1-0001", "sequence": 1}, "weighed_at")
+		self.assertEqual(stored, self.expected_system_time())
+
+	def test_missing_carton_code_is_validation_error(self):
+		payload = self.payload()
+		del payload["carton_code"]
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
+
+	def test_non_object_payload_is_validation_error(self):
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton([1, 2])
+
+	def test_bad_pack_entry_is_validation_error(self):
+		payload = self.payload()
+		payload["packs"].append("oops")
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
+
+	def test_pack_count_mismatch_is_validation_error(self):
+		payload = self.payload()
+		payload["pack_count"] = 9
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
+		self.assertFalse(frappe.db.exists("Carton", "API1-0001"))
+
+	def test_total_mismatch_is_validation_error(self):
+		payload = self.payload()
+		payload["total_weight_grams"] = 1
+		with self.assertRaises(frappe.ValidationError):
+			receive_carton(payload)
+
+	def test_duplicate_race_returns_not_created(self):
+		receive_carton(self.payload())
+		with patch.object(frappe.db, "exists", return_value=False):
+			result = receive_carton(self.payload())
+		self.assertEqual(result, {"carton_code": "API1-0001", "created": False})
+		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
+
+	def test_code_owned_by_another_station_is_not_leaked_or_changed(self):
+		frappe.set_user(self.other_station.api_user)
+		receive_carton(self.payload("SHARED-1", "API2"))
+		frappe.set_user(self.user)
+		result = receive_carton(self.payload("SHARED-1", "API1"))
+		self.assertEqual(result, {"carton_code": "SHARED-1", "created": False})
+		self.assertEqual(frappe.db.get_value("Carton", "SHARED-1", "station"), "API2")
