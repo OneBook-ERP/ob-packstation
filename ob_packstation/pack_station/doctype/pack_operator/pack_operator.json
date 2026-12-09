@@ -3,7 +3,7 @@
  "name": "Pack Operator",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 18:00:00.000000",
+ "modified": "2026-12-09 18:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -160,6 +160,15 @@
  "permissions": [
   {
    "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 0,
+   "report": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station Manager",
    "read": 1,
    "write": 1,
    "create": 1,

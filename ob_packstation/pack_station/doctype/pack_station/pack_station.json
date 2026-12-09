@@ -3,7 +3,7 @@
  "name": "Pack Station",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 16:00:00.000000",
+ "modified": "2026-12-09 18:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -15,10 +15,18 @@
   "tolerance_grams",
   "packs_per_carton",
   "items_per_pack",
+  "stock_section",
+  "target_warehouse",
+  "workstation",
   "other_items_section",
   "items",
+  "station_section",
   "api_user",
   "last_seen",
+  "sync_pending",
+  "scale_state",
+  "printer_state",
+  "software_version",
   "enabled"
  ],
  "fields": [
@@ -67,6 +75,24 @@
    "description": "Pieces in one weighed pack; the carton quantity is packs times this"
   },
   {
+   "fieldname": "stock_section",
+   "fieldtype": "Section Break",
+   "label": "Stock"
+  },
+  {
+   "fieldname": "target_warehouse",
+   "fieldtype": "Link",
+   "label": "Target Warehouse",
+   "options": "Warehouse",
+   "description": "Receive Finished Goods only: overrides the site's default target warehouse for this station"
+  },
+  {
+   "fieldname": "workstation",
+   "fieldtype": "Link",
+   "label": "Workstation",
+   "options": "Workstation"
+  },
+  {
    "fieldname": "other_items_section",
    "fieldtype": "Section Break",
    "label": "Other Items",
@@ -77,6 +103,11 @@
    "fieldtype": "Table",
    "label": "Items",
    "options": "Pack Station Item"
+  },
+  {
+   "fieldname": "station_section",
+   "fieldtype": "Section Break",
+   "label": "Station"
   },
   {
    "fieldname": "api_user",
@@ -92,6 +123,31 @@
    "read_only": 1
   },
   {
+   "fieldname": "sync_pending",
+   "fieldtype": "Int",
+   "label": "Cartons Waiting to Sync",
+   "read_only": 1,
+   "description": "Reported by the station on each config pull"
+  },
+  {
+   "fieldname": "scale_state",
+   "fieldtype": "Data",
+   "label": "Scale State",
+   "read_only": 1
+  },
+  {
+   "fieldname": "printer_state",
+   "fieldtype": "Data",
+   "label": "Printer State",
+   "read_only": 1
+  },
+  {
+   "fieldname": "software_version",
+   "fieldtype": "Data",
+   "label": "Software Version",
+   "read_only": 1
+  },
+  {
    "fieldname": "enabled",
    "fieldtype": "Check",
    "label": "Enabled",
@@ -101,6 +157,18 @@
  "permissions": [
   {
    "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 0,
+   "report": 1,
+   "export": 1,
+   "email": 1,
+   "print": 1,
+   "share": 1
+  },
+  {
+   "role": "Pack Station Manager",
    "read": 1,
    "write": 1,
    "create": 1,

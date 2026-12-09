@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 12:00:00.000000",
+ "modified": "2026-12-09 18:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -37,6 +37,15 @@
   "warehouse",
   "batch_no",
   "work_order",
+  "stock_section",
+  "stock_status",
+  "stock_entry",
+  "stock_mode_used",
+  "column_break_stock",
+  "stock_error",
+  "stock_posted_at",
+  "stock_attempts",
+  "packs_section",
   "packs"
  ],
  "fields": [
@@ -228,7 +237,69 @@
    "fieldname": "work_order",
    "fieldtype": "Link",
    "label": "Work Order",
-   "options": "Work Order"
+   "options": "Work Order",
+   "description": "Complete Work Order mode: pin a Work Order here before posting, or the oldest open one is used"
+  },
+  {
+   "fieldname": "stock_section",
+   "fieldtype": "Section Break",
+   "label": "Stock"
+  },
+  {
+   "fieldname": "stock_status",
+   "fieldtype": "Select",
+   "label": "Stock Status",
+   "options": "Not Applicable\nPending\nDraft\nPosted\nFailed\nHeld\nCancelled",
+   "default": "Not Applicable",
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "no_copy": 1,
+   "description": "Set by the stock posting job. Not Applicable while stock posting is off."
+  },
+  {
+   "fieldname": "stock_entry",
+   "fieldtype": "Link",
+   "label": "Stock Entry",
+   "options": "Stock Entry",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "stock_mode_used",
+   "fieldtype": "Data",
+   "label": "Stock Mode Used",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_stock",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "stock_error",
+   "fieldtype": "Small Text",
+   "label": "Stock Error",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "stock_posted_at",
+   "fieldtype": "Datetime",
+   "label": "Stock Posted At",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "stock_attempts",
+   "fieldtype": "Int",
+   "label": "Stock Attempts",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "packs_section",
+   "fieldtype": "Section Break",
+   "label": "Packs"
   },
   {
    "fieldname": "packs",
@@ -245,6 +316,19 @@
    "write": 1,
    "report": 1,
    "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station User",
+   "read": 1,
+   "report": 1,
    "print": 1
   }
  ],

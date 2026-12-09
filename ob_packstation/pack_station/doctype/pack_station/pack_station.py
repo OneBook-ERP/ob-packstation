@@ -2,6 +2,8 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings, validate_item_posting
+
 
 class PackStation(Document):
 	"""A weighing station: a default item, plus further items the operator may switch to."""
@@ -20,6 +22,14 @@ class PackStation(Document):
 		if not 0 < (self.tolerance_grams or 0) < self.target_weight_grams:
 			frappe.throw(_("Tolerance must be greater than zero and below the target"))
 		self.validate_items()
+		self.validate_stock_posting()
+
+	def validate_stock_posting(self):
+		"""The default item posts with the site defaults; listed items check their own overrides."""
+		settings = get_settings()
+		validate_item_posting(self.item, effective_mode(None, settings), effective_basis(None, settings))
+		for row in self.items:
+			row.validate()
 
 	def validate_items(self):
 		"""Each listed item once (the default included), with settings a station can weigh against."""

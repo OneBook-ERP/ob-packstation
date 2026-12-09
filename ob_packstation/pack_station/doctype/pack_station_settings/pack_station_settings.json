@@ -1,0 +1,119 @@
+{
+ "doctype": "DocType",
+ "name": "Pack Station Settings",
+ "module": "Pack Station",
+ "creation": "2026-12-09 00:00:00.000000",
+ "modified": "2026-12-09 18:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "issingle": 1,
+ "field_order": [
+  "enable_stock_posting",
+  "default_mode",
+  "default_stock_basis",
+  "column_break_mode",
+  "default_target_warehouse",
+  "auto_submit",
+  "if_no_work_order",
+  "posting_section",
+  "posting_user",
+  "max_attempts"
+ ],
+ "fields": [
+  {
+   "fieldname": "enable_stock_posting",
+   "fieldtype": "Check",
+   "label": "Enable Stock Posting",
+   "default": "0",
+   "description": "Post each received carton to stock. Off: cartons are recorded only (stock status Not Applicable)."
+  },
+  {
+   "fieldname": "default_mode",
+   "fieldtype": "Select",
+   "label": "Default Mode",
+   "options": "Receive Finished Goods\nComplete Work Order",
+   "default": "Receive Finished Goods",
+   "reqd": 1,
+   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this."
+  },
+  {
+   "fieldname": "default_stock_basis",
+   "fieldtype": "Select",
+   "label": "Default Stock Basis",
+   "options": "Carton\nPack\nPiece",
+   "default": "Carton",
+   "reqd": 1,
+   "description": "What one carton posts: Carton = 1 stock unit; Pack = its pack count in the Pack UOM; Piece = its piece count in the Piece UOM. Serial tracking needs Carton."
+  },
+  {
+   "fieldname": "column_break_mode",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "default_target_warehouse",
+   "fieldtype": "Link",
+   "label": "Default Target Warehouse",
+   "options": "Warehouse",
+   "description": "Receive Finished Goods only; a station may override it. Complete Work Order uses the Work Order's warehouse."
+  },
+  {
+   "fieldname": "auto_submit",
+   "fieldtype": "Check",
+   "label": "Submit Stock Entries",
+   "default": "1",
+   "description": "Off: the Stock Entry is left as a draft for review."
+  },
+  {
+   "fieldname": "if_no_work_order",
+   "fieldtype": "Select",
+   "label": "If No Work Order",
+   "options": "Hold for review\nReceive as finished goods",
+   "default": "Hold for review",
+   "reqd": 1,
+   "description": "Complete Work Order mode, when no open Work Order exists for the item. Packing is never blocked."
+  },
+  {
+   "fieldname": "posting_section",
+   "fieldtype": "Section Break",
+   "label": "Posting Job"
+  },
+  {
+   "fieldname": "posting_user",
+   "fieldtype": "Link",
+   "label": "Posting User",
+   "options": "User",
+   "default": "Administrator",
+   "reqd": 1,
+   "description": "Stock Entries are made as this user (needs Work Order read and Stock Entry create and submit)."
+  },
+  {
+   "fieldname": "max_attempts",
+   "fieldtype": "Int",
+   "label": "Max Attempts",
+   "default": "5",
+   "non_negative": 1,
+   "description": "Automatic retries of a failed posting before it waits for a manager's Repost."
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "print": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

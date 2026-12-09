@@ -3,7 +3,7 @@
  "name": "Pack Station Item",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 16:00:00.000000",
+ "modified": "2026-12-09 18:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -14,7 +14,10 @@
   "tolerance_grams",
   "packs_per_carton",
   "items_per_pack",
-  "enabled"
+  "enabled",
+  "production_mode",
+  "stock_basis",
+  "allow_zero_valuation_rate"
  ],
  "fields": [
   {
@@ -60,6 +63,27 @@
    "label": "Enabled",
    "default": "1",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "production_mode",
+   "fieldtype": "Select",
+   "label": "Production Mode",
+   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order",
+   "default": "Use Site Default"
+  },
+  {
+   "fieldname": "stock_basis",
+   "fieldtype": "Select",
+   "label": "Stock Basis",
+   "options": "Use Site Default\nCarton\nPack\nPiece",
+   "default": "Use Site Default"
+  },
+  {
+   "fieldname": "allow_zero_valuation_rate",
+   "fieldtype": "Check",
+   "label": "Allow Zero Valuation Rate",
+   "default": "0",
+   "description": "Post at a zero rate when the item has no valuation rate; off, such a carton fails"
   }
  ],
  "permissions": [],

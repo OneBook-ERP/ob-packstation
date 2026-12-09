@@ -1,5 +1,6 @@
 import frappe
 from frappe import _
+from frappe.model import no_value_fields
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime
 
@@ -23,6 +24,19 @@ IMMUTABLE_FIELDS = [
 IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
 # Set once, when the station reports the label printed or skipped; fixed from then on.
 LABEL_FIELDS = ["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason"]
+# Written only by the stock posting job (a save with flags.stock_posting set), never by a Desk save.
+STOCK_FIELDS = [
+	"stock_status",
+	"stock_entry",
+	"stock_mode_used",
+	"stock_error",
+	"stock_posted_at",
+	"stock_attempts",
+]
+# The only fields the posting job may change. A manager may pin the last three before posting.
+STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]
+# Stock statuses with a Stock Entry behind them: the carton's stock context is fixed.
+POSTED_STATUSES = ("Draft", "Posted")
 
 
 class Carton(Document):
@@ -79,13 +93,27 @@ class Carton(Document):
 		if self.pack_rows(self) != self.pack_rows(before):
 			changed.append("packs")
 		if (before.label_status or "Pending") != "Pending":
-			changed += [
-				field
-				for field in LABEL_FIELDS
-				if self.normalize(self, field) != self.normalize(before, field)
-			]
+			changed += self.changed_fields(before, LABEL_FIELDS)
+		if self.flags.stock_posting:
+			changed += self.changed_fields(before, self.data_fieldnames(), exclude=STOCK_POSTING_FIELDS)
+		else:
+			changed += self.changed_fields(before, STOCK_FIELDS)
+			if before.stock_entry or before.stock_status in POSTED_STATUSES:
+				changed += self.changed_fields(before, ["status", "work_order", "warehouse", "company"])
 		if changed:
+			changed = list(dict.fromkeys(changed))
 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+
+	def changed_fields(self, before, fields, exclude=()):
+		return [
+			field
+			for field in fields
+			if field not in exclude and self.normalize(self, field) != self.normalize(before, field)
+		]
+
+	def data_fieldnames(self):
+		"""Every value field (tables are compared by pack_rows)."""
+		return [df.fieldname for df in self.meta.fields if df.fieldtype not in no_value_fields]
 
 	@staticmethod
 	def normalize(document, field):
