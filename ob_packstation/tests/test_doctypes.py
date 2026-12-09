@@ -2,10 +2,13 @@ import frappe
 from frappe.exceptions import DuplicateEntryError, ValidationError
 from frappe.tests import IntegrationTestCase
 
+from ob_packstation.tests.site_settings import use_default_settings
+
 
 class TestDoctypes(IntegrationTestCase):
 	def setUp(self):
 		self.addCleanup(frappe.db.rollback)
+		use_default_settings(self)
 		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]
 		self.station = frappe.get_doc(
 			{

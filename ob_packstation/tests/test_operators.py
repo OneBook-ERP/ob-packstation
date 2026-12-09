@@ -5,6 +5,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from ob_packstation.api import get_station_operators, lookup_carton, receive_carton, set_badge, set_pin
+from ob_packstation.tests.site_settings import use_default_settings
 
 # Clearly fake test values; never real credentials.
 TEST_PIN = "1357"
@@ -21,6 +22,7 @@ def pbkdf2(secret: str, salt_hex: str, iterations: int) -> str:
 class TestPackOperators(IntegrationTestCase):
 	def setUp(self):
 		self.addCleanup(frappe.db.rollback)
+		use_default_settings(self)
 		self.addCleanup(frappe.set_user, "Administrator")
 		frappe.set_user("Administrator")
 		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]

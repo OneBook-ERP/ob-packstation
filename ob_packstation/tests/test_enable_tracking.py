@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, nowdate
@@ -43,6 +45,11 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 		manager = self.make_user("psp-manager@example.com")
 		frappe.get_doc("User", manager).add_roles("Pack Station Manager")
 		return manager
+
+	def as_stock_manager(self):
+		user = self.make_user("psp-stock@example.com")
+		frappe.get_doc("User", user).add_roles("Stock Manager")
+		return user
 
 	def as_reader(self):
 		reader = self.make_user("psp-reader@example.com")
@@ -103,10 +110,44 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 			)
 		)
 
-	def test_an_item_on_no_station_follows_the_site_default_basis(self):
+	def test_an_item_on_no_station_is_refused(self):
 		item = self.make_plain_item("PSP-NOWHERE")
+		with self.assertRaisesRegex(frappe.ValidationError, f"Item {item} is not packed on any Pack Station"):
+			enable_stock_tracking(item)
+		self.assertEqual(self.tracking(item), (0, 0))
+
+	def test_the_default_item_of_a_station_counts_as_packed(self):
+		item = self.make_plain_item("PSP-DEFAULT")
+		frappe.db.set_value("Pack Station", self.station, "item", item)
 		enable_stock_tracking(item)
-		self.assertEqual(self.tracking(item), (1, 1))  # site default basis: Carton
+		self.assertEqual(self.tracking(item), (1, 1))
+
+	def test_a_product_bundle_is_refused_without_calling_it_submitted(self):
+		item = self.make_plain_item("PSP-BUNDLE")
+		self.add_row(item)
+		frappe.get_doc(
+			{
+				"doctype": "Product Bundle",
+				"new_item_code": item,
+				"items": [{"item_code": self.item, "qty": 1}],
+			}
+		).insert()
+		with self.assertRaisesRegex(
+			frappe.ValidationError,
+			f"Item {item} is a Product Bundle .*; use a new item code or clean up first",
+		) as raised:
+			enable_stock_tracking(item)
+		self.assertNotIn("submitted", str(raised.exception))
+		self.assertEqual(self.tracking(item), (0, 0))
+
+	def test_without_erpnexts_history_report_nothing_changes(self):
+		# Fail closed: the check is ERPNext's own (private) report; if an upgrade removes it, say so.
+		item = self.make_plain_item("PSP-NOREPORT")
+		self.add_row(item)
+		with patch("erpnext.stock.doctype.item.item.Item._get_linked_submitted_documents", None, create=True):
+			with self.assertRaisesRegex(frappe.ValidationError, "ERPNext version"):
+				enable_stock_tracking(item)
+		self.assertEqual(self.tracking(item), (0, 0))
 
 	def test_without_the_stock_settings_switch_only_stock_tracking_is_enabled(self):
 		self.set_serial_setting(0)
@@ -158,7 +199,9 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 		self.assertEqual(result["changed"], [])
 		self.assertEqual(self.tracking(item), (1, 1))
 		self.assertEqual(frappe.db.get_value("Item", item, "modified"), modified)
-		self.assertIn("nothing changed", result["message"])
+		self.assertEqual(
+			result["message"], f"Item {item} already tracks stock with serial numbers; nothing changed"
+		)
 
 	def receive_stock_serial(self, item):
 		entry = frappe.new_doc("Stock Entry")
@@ -211,7 +254,7 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 
 	def test_the_stock_settings_switch_is_turned_on_once_and_recorded(self):
 		self.set_serial_setting(0)
-		manager = self.as_manager()
+		manager = self.as_stock_manager()
 		frappe.set_user(manager)
 		result = activate_serial_batch_setting(1)
 		frappe.set_user("Administrator")
@@ -232,14 +275,22 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 			1,
 		)
 
-	def test_only_a_pack_station_manager_turns_the_switch_on(self):
+	def test_only_a_stock_or_system_manager_turns_the_switch_on(self):
 		self.set_serial_setting(0)
-		frappe.set_user(self.as_reader())
-		with self.assertRaises(frappe.PermissionError):
-			activate_serial_batch_setting(1)
-		frappe.set_user("Administrator")
+		for user in (self.as_reader(), self.as_manager()):
+			frappe.set_user(user)
+			with self.assertRaises(frappe.PermissionError):
+				activate_serial_batch_setting(1)
+			frappe.set_user("Administrator")
 		self.assertEqual(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING), 0)
 
 	def test_both_actions_are_post_only(self):
 		for method in (enable_stock_tracking, activate_serial_batch_setting):
 			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[method], ["POST"])
+
+	def test_the_settings_form_knows_whether_the_switch_is_on(self):
+		for value in (0, 1):
+			self.set_serial_setting(value)
+			settings = frappe.get_doc("Pack Station Settings")
+			settings.run_method("onload")
+			self.assertEqual(settings.get_onload().get("serial_batch_active"), value)

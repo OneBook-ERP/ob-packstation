@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from functools import partial
 
 import frappe
-from frappe import _
+from frappe import _, _lt
 from frappe.query_builder.functions import Sum
 from frappe.utils import add_to_date, cint, cstr, flt, get_datetime, now_datetime, strip_html_tags
 
@@ -869,14 +869,14 @@ def repost(code: str) -> str:
 # What a web action says when it meets a retryable error: the changed row, else a lock conflict.
 RETRY_MESSAGES = {
 	"post": {
-		StaleWorkOrder: "The Work Order changed while posting - post it again",
-		StaleCarton: "The carton changed while posting - post it again",
-		None: "Another posting was busy with this carton or its Work Order - post it again",
+		StaleWorkOrder: _lt("The Work Order changed while posting - post it again"),
+		StaleCarton: _lt("The carton changed while posting - post it again"),
+		None: _lt("Another posting was busy with this carton or its Work Order - post it again"),
 	},
 	"pin": {
-		StaleWorkOrder: "The Work Order changed while pinning - pin it again",
-		StaleCarton: "The carton changed while pinning - pin it again",
-		None: "Another posting was busy with this carton or its Work Order - pin it again",
+		StaleWorkOrder: _lt("The Work Order changed while pinning - pin it again"),
+		StaleCarton: _lt("The carton changed while pinning - pin it again"),
+		None: _lt("Another posting was busy with this carton or its Work Order - pin it again"),
 	},
 }
 
@@ -893,8 +893,8 @@ def explain_retry(messages: dict):
 		for cause in (error, error.__cause__):
 			for kind in (StaleWorkOrder, StaleCarton):
 				if isinstance(cause, kind):
-					frappe.throw(_(messages[kind]))
-		frappe.throw(_(messages[None]))
+					frappe.throw(str(messages[kind]))
+		frappe.throw(str(messages[None]))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1039,33 +1039,40 @@ def on_stock_entry_trash(doc, method=None):
 
 SERIAL_SETTING = "enable_serial_and_batch_no_for_item"
 SERIAL_SETTING_LABEL = "Activate Serial / Batch No for Item"
+SERIAL_SETTING_ROLES = ("System Manager", "Stock Manager")
 
 
 @frappe.whitelist(methods=["POST"])
 def enable_stock_tracking(item: str) -> dict:
 	"""Make an item a stock item, with serial numbers (the carton codes) when it posts by Carton.
 
-	Refused, naming the first blocking document, when ERPNext reports submitted documents or stock
-	transactions that the change would contradict: such an item needs a new item code (or a
-	clean-up in ERPNext first). Serial numbers are added only when every station packing the item
-	(or the site default, when none does) posts it by Carton and Stock Settings has "Activate
-	Serial / Batch No for Item" on; otherwise the item becomes a stock item only and the reply says
-	why. Changes go through the Item document (ERPNext's own validation, version history); an item
-	already tracked is left untouched."""
+	Only for an item a Pack Station packs (a station's default item or one of its Pack Station
+	Item rows): the action saves the Item without the caller's Item permission, so it stays within
+	the app's own items. Refused, naming the first blocking document, when ERPNext reports submitted
+	documents or stock transactions that the change would contradict: such an item needs a new item
+	code (or a clean-up in ERPNext first). Serial numbers are added only when every station packing
+	the item posts it by Carton and Stock Settings has "Activate Serial / Batch No for Item" on;
+	otherwise the item becomes a stock item only and the reply says why. Changes go through the
+	Item document (ERPNext's own validation, version history); an item already tracked is left
+	untouched."""
 	frappe.only_for("Pack Station Manager")
 	doc = frappe.get_doc("Item", item, for_update=True)
-	no_serial = serial_blocker(doc.name)
+	bases = item_bases(doc.name, get_settings())
+	if not bases:
+		frappe.throw(
+			_(
+				"Item {0} is not packed on any Pack Station: add it to a station (as its item or in "
+				"Other Items) first"
+			).format(doc.name),
+			title=_("Not a Pack Station item"),
+		)
+	no_serial = serial_blocker(bases)
 	wanted = {"is_stock_item": 1} if no_serial else {"is_stock_item": 1, "has_serial_no": 1}
 	changed = [field for field, value in wanted.items() if cint(doc.get(field)) != value]
 	if changed:
 		blocking = item_history(doc, changed)
 		if blocking:
-			frappe.throw(
-				_(
-					"Item {0} has submitted {1} history; use a new item code or clean up first ({2} {3})"
-				).format(doc.name, _(blocking.doctype), _(blocking.doctype), blocking.docname),
-				title=_("Item has history"),
-			)
+			frappe.throw(history_message(doc.name, blocking), title=_("Item has history"))
 		doc.update(wanted)
 		doc.flags.ignore_permissions = True
 		doc.save()
@@ -1075,10 +1082,10 @@ def enable_stock_tracking(item: str) -> dict:
 				frappe.session.user, ", ".join(_(doc.meta.get_label(field)) for field in changed)
 			),
 		)
-	if not changed:
-		message = _("Item {0} already tracks stock{1}; nothing changed").format(
-			doc.name, _(" with serial numbers") if cint(doc.has_serial_no) else ""
-		)
+	if not changed and cint(doc.has_serial_no):
+		message = _("Item {0} already tracks stock with serial numbers; nothing changed").format(doc.name)
+	elif not changed:
+		message = _("Item {0} already tracks stock; nothing changed").format(doc.name)
 	elif cint(doc.has_serial_no):
 		message = _(
 			"Item {0} is now a stock item with serial numbers: each carton code becomes its Serial No"
@@ -1096,25 +1103,35 @@ def enable_stock_tracking(item: str) -> dict:
 	}
 
 
-def serial_blocker(item_code: str) -> str | None:
-	"""Why the item must not get serial numbers, or None."""
-	if not cint(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING, cache=False)):
+def history_message(item_code: str, blocking) -> str:
+	if blocking.doctype == "Product Bundle":
+		# Not a submitted document: the item is itself a bundle of other items.
+		return _("Item {0} is a Product Bundle ({1}); use a new item code or clean up first").format(
+			item_code, blocking.docname
+		)
+	return _("Item {0} has submitted {1} history; use a new item code or clean up first ({1} {2})").format(
+		item_code, _(blocking.doctype), blocking.docname
+	)
+
+
+def serial_blocker(bases: list) -> str | None:
+	"""Why an item listed with these (station, basis) pairs must not get serial numbers, or None."""
+	if not serial_batch_active():
 		return _(
-			"No serial numbers: turn on '{0}' in Stock Settings first (Pack Station Settings > "
-			"Activate serial numbers), then enable stock tracking again"
+			"No serial numbers: a System Manager or Stock Manager must first turn on '{0}' in Stock "
+			"Settings (Pack Station Settings > Activate serial numbers); then enable stock tracking again"
 		).format(SERIAL_SETTING_LABEL)
-	settings = get_settings()
-	for station, basis in item_bases(item_code, settings):
+	for station, basis in bases:
 		if basis != CARTON:
-			return _("No serial numbers: they need the Carton basis, and {0} posts this item by {1}").format(
-				_("station {0}").format(station) if station else _("the site default"), basis
-			)
+			return _(
+				"No serial numbers: they need the Carton basis, and station {0} posts this item by {1}"
+			).format(station, basis)
 	return None
 
 
 def item_bases(item_code: str, settings) -> list:
 	"""(station, effective basis) for every station listing the item, enabled or not (a disabled
-	row may be enabled again); [(None, site default)] when none does."""
+	row may be enabled again); empty when no station lists it."""
 	bases = [
 		(station.name, effective_basis(default_item_row(station), settings))
 		for station in frappe.get_all(
@@ -1129,7 +1146,7 @@ def item_bases(item_code: str, settings) -> list:
 			fields=["parent", "stock_basis"],
 		)
 	]
-	return bases or [(None, effective_basis(None, settings))]
+	return bases
 
 
 def item_history(doc, changed: list):
@@ -1137,7 +1154,17 @@ def item_history(doc, changed: list):
 	(frappe._dict(doctype, docname)), or None: ERPNext's own list (Item.cant_change), then any
 	stock ledger entry."""
 	report = getattr(doc, "_get_linked_submitted_documents", None)
-	linked = report(changed) if report else None
+	if not callable(report):
+		# Fail closed: without ERPNext's own report the history cannot be checked as ERPNext does.
+		frappe.throw(
+			_(
+				"This ERPNext version has no Item._get_linked_submitted_documents (ERPNext v16 has it), so "
+				"Pack Station cannot check the item's history and changes nothing: update ob_packstation "
+				"for this ERPNext version"
+			),
+			title=_("ERPNext version mismatch"),
+		)
+	linked = report(changed)
 	if linked:
 		return frappe._dict(linked)
 	ledger = frappe.db.get_value(
@@ -1152,9 +1179,10 @@ def item_history(doc, changed: list):
 @frappe.whitelist(methods=["POST"])
 def activate_serial_batch_setting(confirm: int = 0) -> dict:
 	"""Switch on Stock Settings "Activate Serial / Batch No for Item", which serial numbers need
-	(Pack Station Manager, with confirm=1). Once items have serial numbers ERPNext does not let it
-	be switched off again. Who switched it on, and when, is recorded on Pack Station Settings."""
-	frappe.only_for("Pack Station Manager")
+	(System Manager or Stock Manager, the roles that may edit Stock Settings; with confirm=1). It is
+	site-wide, and once items have serial numbers ERPNext does not let it be switched off again.
+	Who switched it on, and when, is recorded on Pack Station Settings."""
+	frappe.only_for(SERIAL_SETTING_ROLES)
 	if not cint(confirm):
 		frappe.throw(
 			_(
@@ -1174,3 +1202,7 @@ def activate_serial_batch_setting(confirm: int = 0) -> dict:
 		),
 	)
 	return {"changed": True, "message": _("'{0}' is now on").format(SERIAL_SETTING_LABEL)}
+
+
+def serial_batch_active() -> int:
+	return cint(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING, cache=False))

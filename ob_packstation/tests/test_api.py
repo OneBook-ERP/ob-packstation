@@ -14,11 +14,13 @@ from ob_packstation.api import (
 	update_label,
 	update_reprint,
 )
+from ob_packstation.tests.site_settings import use_default_settings
 
 
 class TestStationApi(IntegrationTestCase):
 	def setUp(self):
 		self.addCleanup(frappe.db.rollback)
+		use_default_settings(self)
 		self.addCleanup(frappe.set_user, "Administrator")
 		self.item = self.make_item("API-TEST-ITEM")
 		self.user = self.make_user("station-api-t1@example.com")

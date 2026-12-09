@@ -3,6 +3,7 @@ from frappe.exceptions import ValidationError
 from frappe.tests import IntegrationTestCase
 
 from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings
+from ob_packstation.tests.site_settings import use_default_settings
 
 RECEIVE = "Receive Finished Goods"
 COMPLETE = "Complete Work Order"
@@ -25,6 +26,7 @@ class TestPackStationSettings(IntegrationTestCase):
 		# Cleanups run last-in first-out: roll back first, then drop the cached settings.
 		self.addCleanup(frappe.clear_document_cache, "Pack Station Settings", "Pack Station Settings")
 		self.addCleanup(frappe.db.rollback)
+		use_default_settings(self)
 		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]
 		self.station = frappe.get_doc(
 			{
@@ -106,6 +108,19 @@ class TestPackStationSettings(IntegrationTestCase):
 	def test_settings_is_a_single_with_safe_defaults(self):
 		meta = frappe.get_meta("Pack Station Settings")
 		self.assertTrue(meta.issingle)
+		# The doctype's own defaults, whatever this site stores.
+		defaults = {
+			"enable_stock_posting": "0",
+			"default_mode": RECEIVE,
+			"default_stock_basis": "Carton",
+			"auto_submit": "1",
+			"if_no_work_order": "Hold for review",
+			"posting_user": "Administrator",
+			"max_attempts": "5",
+			"default_target_warehouse": None,
+		}
+		self.assertEqual({field: meta.get_field(field).default for field in defaults}, defaults)
+		# What the posting code reads when the site stores nothing.
 		settings = get_settings()
 		self.assertEqual(settings.enable_stock_posting, 0)
 		self.assertEqual(settings.default_mode, RECEIVE)
@@ -125,6 +140,21 @@ class TestPackStationSettings(IntegrationTestCase):
 		)
 		self.assertEqual(meta.get_field("default_target_warehouse").options, "Warehouse")
 		self.assertEqual(meta.get_field("posting_user").options, "User")
+
+	def test_stored_site_settings_do_not_leak_into_the_tests(self):
+		# The site may store a warehouse and posting on; use_default_settings hides both.
+		frappe.db.set_single_value(
+			"Pack Station Settings",
+			{
+				"enable_stock_posting": 1,
+				"default_target_warehouse": frappe.get_all("Warehouse", limit=1, pluck="name")[0],
+			},
+		)
+		frappe.clear_document_cache("Pack Station Settings", "Pack Station Settings")
+		self.assertEqual(get_settings().enable_stock_posting, 1)
+		use_default_settings(self)
+		settings = get_settings()
+		self.assertEqual((settings.enable_stock_posting, settings.default_target_warehouse), (0, None))
 
 	def test_settings_with_defaults_save(self):
 		settings = frappe.get_doc("Pack Station Settings")

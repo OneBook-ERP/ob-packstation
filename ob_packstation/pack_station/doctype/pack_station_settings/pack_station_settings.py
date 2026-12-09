@@ -3,11 +3,15 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from ob_packstation.stock_posting import CARTON, RECEIVE, validate_station_items
+from ob_packstation.stock_posting import CARTON, RECEIVE, serial_batch_active, validate_station_items
 
 
 class PackStationSettings(Document):
 	"""Site defaults for posting received cartons to stock."""
+
+	def onload(self):
+		# The form shows "Activate serial numbers" only while the Stock Settings switch is off.
+		self.set_onload("serial_batch_active", serial_batch_active())
 
 	def validate(self):
 		if cint(self.max_attempts) < 1:

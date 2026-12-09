@@ -21,6 +21,7 @@ from ob_packstation.stock_posting import (
 	stock_quantity,
 	sweep_pending,
 )
+from ob_packstation.tests.site_settings import use_default_settings
 
 RECEIVE = "Receive Finished Goods"
 ZERO_RATE_MESSAGE = "Item has no valuation rate"
@@ -37,6 +38,7 @@ class PostingFixtures:
 			self.addCleanup(frappe.clear_document_cache, single, single)
 		self.addCleanup(frappe.set_user, "Administrator")
 		self.addCleanup(frappe.db.rollback)
+		use_default_settings(self)
 		frappe.set_user("Administrator")
 		self.company = frappe.get_all("Company", limit=1, pluck="name")[0]
 		abbr = frappe.db.get_value("Company", self.company, "abbr")

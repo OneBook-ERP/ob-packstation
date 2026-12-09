@@ -5,7 +5,13 @@ frappe.ui.form.on("Pack Station", {
 		if (frm.is_new() || !frm.doc.item) return;
 		frm.add_custom_button(
 			__("Enable stock tracking"),
-			() => enable_stock_tracking(frm, frm.doc.item),
+			() => {
+				if (frm.is_dirty()) {
+					frappe.msgprint(__("Save the station first: stock tracking follows its saved settings."));
+					return;
+				}
+				enable_stock_tracking(frm, frm.doc.item);
+			},
 			__("Stock")
 		);
 	},
