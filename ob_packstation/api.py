@@ -307,14 +307,25 @@ def set_badge(operator, badge_code) -> dict:
 	if badge_code != "":
 		digest = credentials.badge_hash(credentials.require_badge(badge_code))
 		if frappe.db.exists("Pack Operator", {"badge_hash": digest, "name": ["!=", name]}):
-			frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
-	frappe.db.set_value(
-		"Pack Operator",
-		name,
-		{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
-	)
+			refuse_taken_badge()
+	try:
+		frappe.db.set_value(
+			"Pack Operator",
+			name,
+			{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
+		)
+	except Exception as error:
+		# A parallel request gave the same badge to another operator after the check above;
+		# the unique index refused it.
+		if not frappe.db.is_unique_key_violation(error):
+			raise
+		refuse_taken_badge()
 	frappe.get_doc("Pack Operator", name).add_comment("Info", _("Badge changed") if digest else _("Badge removed"))
 	return {"operator": name, "badge_set": digest is not None}
+
+
+def refuse_taken_badge():
+	frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
 
 
 def require_operator(operator) -> str:
@@ -323,10 +334,11 @@ def require_operator(operator) -> str:
 	return operator
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def get_station_operators() -> dict:
 	"""Enabled operators allowed at the calling station, with the hashes the station needs to
-	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out."""
+	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out.
+	POST only, so no proxy keeps a copy of the hashes."""
 	station = get_calling_station()
 	allowed_here = set(
 		frappe.get_all(

@@ -129,9 +129,50 @@ class TestPackOperators(IntegrationTestCase):
 
 	def test_badge_codes_must_be_short_printable_text(self):
 		operator = self.make_operator("OPT-1")
-		for bad in ("abc", "x" * 65, "BADGE\n01", 12345):
+		for bad in ("abc", "1234567", "TB-0001", "x" * 65, "BADGE\n01", "BADGE 0001", 12345):
 			with self.assertRaises(frappe.ValidationError, msg=repr(bad)):
 				set_badge(operator, bad)
+		set_badge(operator, "TB-00001")  # 8 characters is the shortest badge code
+		self.assertTrue(self.stored(operator).badge_hash)
+
+	def test_a_badge_taken_by_a_parallel_request_gets_the_friendly_refusal(self):
+		from unittest.mock import patch
+
+		first, second = self.make_operator("OPT-1"), self.make_operator("OPT-2")
+		set_badge(first, TEST_BADGE)
+		real_exists = frappe.db.exists
+
+		def exists_without_badge_check(doctype, filters=None, *args, **kwargs):
+			if isinstance(filters, dict) and "badge_hash" in filters:
+				return None  # the other request had not committed yet when this one checked
+			return real_exists(doctype, filters, *args, **kwargs)
+
+		with patch.object(frappe.db, "exists", exists_without_badge_check):
+			with self.assertRaisesRegex(frappe.ValidationError, "already belongs to another operator"):
+				set_badge(second, TEST_BADGE)
+
+	def test_the_badge_salt_is_the_same_whichever_request_makes_it(self):
+		from frappe.cache_manager import clear_defaults_cache
+
+		from ob_packstation import credentials
+
+		def undo():  # roll back first, then drop the cached defaults, so no test salt lingers
+			frappe.db.rollback()
+			clear_defaults_cache("__global")
+
+		self.addCleanup(undo)
+		frappe.db.set_global(credentials.BADGE_SALT_KEY, "")
+		first = credentials.badge_salt()
+		frappe.db.set_global(credentials.BADGE_SALT_KEY, "")  # as if a parallel request made it too
+		second = credentials.badge_salt()
+		self.assertEqual(first, second)
+		self.assertEqual(len(bytes.fromhex(first)), 16)
+		self.assertEqual(frappe.db.get_global(credentials.BADGE_SALT_KEY), first)
+		frappe.db.set_global(credentials.BADGE_SALT_KEY, "00" * 16)
+		self.assertEqual(credentials.badge_salt(), "00" * 16)  # a stored salt always wins
+
+	def test_the_operator_list_is_post_only(self):
+		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[get_station_operators], ["POST"])
 
 	def test_station_gets_hashes_of_allowed_enabled_operators_and_can_verify_offline(self):
 		everywhere = self.make_operator("OPT-ALL", role="Supervisor")
