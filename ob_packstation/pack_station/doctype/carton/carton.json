@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 18:00:00.000000",
+ "modified": "2026-12-09 19:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -247,6 +247,7 @@
   },
   {
    "fieldname": "stock_status",
+   "search_index": 1,
    "fieldtype": "Select",
    "label": "Stock Status",
    "options": "Not Applicable\nPending\nDraft\nPosted\nFailed\nHeld\nCancelled",
@@ -258,6 +259,7 @@
   },
   {
    "fieldname": "stock_entry",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Stock Entry",
    "options": "Stock Entry",

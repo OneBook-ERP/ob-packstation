@@ -5,7 +5,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
-from ob_packstation import credentials
+from ob_packstation import credentials, stock_posting
 
 LOOKUP_FIELDS = [
 	"name",
@@ -201,6 +201,9 @@ def receive_carton(carton) -> dict:
 		frappe.throw(_("Item {0} does not exist").format(payload["item"]), frappe.ValidationError)
 	code = payload["carton_code"]
 	created = not carton_exists(code) and insert_carton(payload, station)
+	if created:
+		# Only marks the carton Pending (posting on) and queues the job to start after commit.
+		stock_posting.enqueue_posting(code)
 	if not created:
 		validate_owner(code, station)
 		if payload.get("label_status") is not None:

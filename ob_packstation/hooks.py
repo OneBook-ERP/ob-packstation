@@ -272,3 +272,18 @@ required_apps = ["erpnext"]
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
+
+# Stock posting: keep a Carton in step with its Stock Entry, and retry cartons waiting to post.
+doc_events = {
+	"Stock Entry": {
+		"on_submit": "ob_packstation.stock_posting.on_stock_entry_submit",
+		"on_cancel": "ob_packstation.stock_posting.on_stock_entry_cancel",
+		"on_trash": "ob_packstation.stock_posting.on_stock_entry_trash",
+	}
+}
+
+scheduler_events = {
+	"cron": {
+		"*/5 * * * *": ["ob_packstation.stock_posting.sweep_pending"],
+	}
+}
