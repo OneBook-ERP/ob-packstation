@@ -647,6 +647,20 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		self.assertIn(order, comment)
 		self.assertIn(manager, comment)
 
+	def test_a_pin_on_a_carton_that_changed_since_the_snapshot_asks_to_pin_again(self):
+		order = self.make_work_order(qty=5)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		before = self.carton(code)
+		frappe.db.set_value("Carton", code, {"stock_status": "Failed", "stock_attempts": 1})
+		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
+			with self.assertRaisesRegex(
+				frappe.ValidationError, "The carton changed while pinning - pin it again"
+			):
+				pin_work_order(code, order)
+		self.assertFalse(self.carton(code).work_order)
+
 
 class TestWorkOrderSnapshot(IntegrationTestCase):
 	"""lock_work_order against a real second connection: a Work Order row committed by another

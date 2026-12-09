@@ -3,7 +3,7 @@
  "name": "Pack Station Item",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 18:00:00.000000",
+ "modified": "2026-12-09 23:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -17,7 +17,8 @@
   "enabled",
   "production_mode",
   "stock_basis",
-  "allow_zero_valuation_rate"
+  "allow_zero_valuation_rate",
+  "enable_stock_tracking"
  ],
  "fields": [
   {
@@ -84,6 +85,12 @@
    "label": "Allow Zero Valuation Rate",
    "default": "0",
    "description": "Post at a zero rate when the item has no valuation rate; off, such a carton fails"
+  },
+  {
+   "fieldname": "enable_stock_tracking",
+   "fieldtype": "Button",
+   "label": "Enable stock tracking",
+   "description": "Make this item a stock item, with the carton codes as serial numbers when it posts by Carton (Pack Station Manager)"
   }
  ],
  "permissions": [],

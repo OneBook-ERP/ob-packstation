@@ -4,9 +4,11 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
-from ob_packstation import hooks
+from ob_packstation import hooks, stock_posting
 from ob_packstation.api import receive_carton
 from ob_packstation.stock_posting import (
+	StaleCarton,
+	StaleWorkOrder,
 	enqueue_posting,
 	on_stock_entry_after_insert,
 	on_stock_entry_cancel,
@@ -14,6 +16,7 @@ from ob_packstation.stock_posting import (
 	on_stock_entry_trash,
 	on_stock_entry_validate,
 	post_carton,
+	record,
 	repost_carton,
 	stock_quantity,
 	sweep_pending,
@@ -643,6 +646,86 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
 		self.assertIn("voided", carton.stock_error.lower())
 		self.assertEqual(self.entries(code), [])
 
+	# -- a carton changed after the job's snapshot -----------------------------------------
+
+	def test_a_carton_voided_after_the_jobs_snapshot_is_not_posted_nor_flipped_back(self):
+		# REPEATABLE READ: the job's plain read of the carton can predate a manager's void that
+		# committed before the job took the row lock. It must not post that view, nor save it.
+		self.enable()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		before = self.carton(code)  # what the job's snapshot shows
+		frappe.db.set_value("Carton", code, "status", "Voided")  # what the lock shows
+		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
+			with self.assertRaises(StaleCarton) as raised:
+				post_carton(code)
+		self.assertIsInstance(raised.exception, frappe.RetryBackgroundJobError)
+		self.assertIn(code, str(raised.exception))
+		carton = self.carton(code)
+		self.assertEqual((carton.status, carton.stock_status), ("Voided", "Pending"))
+		self.assertEqual(self.entries(code), [])
+		# The retry runs in a fresh transaction and sees the void.
+		self.assertEqual(post_carton(code), "Not Applicable")
+		self.assertEqual(self.carton(code).status, "Voided")
+		self.assertEqual(self.entries(code), [])
+
+	def test_a_carton_unchanged_since_the_snapshot_posts(self):
+		self.enable()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		before = self.carton(code)
+		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
+			self.assertEqual(post_carton(code), "Posted")
+
+	def test_a_deadlock_while_recording_is_handed_to_the_job_runner(self):
+		self.enable()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		frappe.db.set_value("Carton", code, "status", "Voided")
+		for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+			with patch("ob_packstation.stock_posting.save_carton", side_effect=error):
+				with self.assertRaises(frappe.RetryBackgroundJobError):
+					post_carton(code)
+				with self.assertRaises(frappe.RetryBackgroundJobError):
+					record(code, {"stock_error": "x"})
+			self.assertEqual(self.carton(code).stock_status, "Pending")
+
+	def test_a_web_repost_explains_a_retry_instead_of_failing(self):
+		self.enable()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		cases = (
+			(StaleWorkOrder("MFG-WO-PSP"), "The Work Order changed while posting - post it again"),
+			(frappe.QueryDeadlockError("1213"), "busy with this carton or its Work Order - post it again"),
+			(frappe.QueryTimeoutError("1205"), "busy with this carton or its Work Order - post it again"),
+		)
+		for error, message in cases:
+			frappe.db.set_value("Carton", code, "stock_status", "Failed")
+			with patch("ob_packstation.stock_posting.make_entry", side_effect=error):
+				with self.assertRaisesRegex(frappe.ValidationError, message):
+					repost_carton(code)
+
+	def test_a_web_repost_explains_a_carton_that_changed(self):
+		self.enable()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		frappe.db.set_value("Carton", code, "stock_status", "Failed")
+		before = self.carton(code)
+		frappe.db.set_value("Carton", code, "review_note", "changed")
+		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
+			with self.assertRaisesRegex(
+				frappe.ValidationError, "The carton changed while posting - post it again"
+			):
+				repost_carton(code)
+
+	def test_a_stale_work_order_reads_as_a_sentence(self):
+		error = StaleWorkOrder("MFG-WO-PSP")
+		self.assertEqual(
+			str(error), "Work Order MFG-WO-PSP changed while this carton was being posted; post it again"
+		)
+		self.assertEqual(error.args[0], 1020)
+		self.assertTrue(frappe.db.is_deadlocked(error))
+
 	# -- receive_carton -------------------------------------------------------------
 
 	def test_receive_reply_is_unchanged_and_the_job_runs_after_commit(self):
@@ -685,3 +768,58 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
 			enqueue_posting(reply["carton_code"])
 		enqueue.assert_not_called()
 		self.assertEqual(self.carton(reply["carton_code"]).stock_status, "Not Applicable")
+
+
+class TestCartonSnapshot(IntegrationTestCase):
+	"""lock_carton against a real second connection: a Carton row committed by another connection
+	after this transaction's snapshot is not trusted. Uses a throwaway raw row that only this test
+	commits and deletes (stock status Not Applicable, so no sweeper touches it)."""
+
+	NAME = "PSP-CARTON-SNAPSHOT-TEST"
+
+	def connect(self):
+		from frappe.database import get_db
+
+		conf = frappe.conf
+		other = get_db(
+			socket=conf.db_socket,
+			host=conf.db_host,
+			port=conf.db_port,
+			user=conf.db_user or conf.db_name,
+			password=conf.db_password,
+			cur_db_name=conf.db_name,
+		)
+		other.connect()
+		return other
+
+	def test_a_carton_changed_by_another_connection_is_detected(self):
+		other = self.connect()
+		self.addCleanup(other.close)
+
+		def drop():
+			frappe.db.rollback()  # releases this connection's row lock first
+			other.sql("delete from `tabCarton` where name = %s", self.NAME)
+			other.commit()
+
+		self.addCleanup(drop)
+		other.sql(
+			"insert into `tabCarton` (name, carton_code, status, stock_status, modified) "
+			"values (%s, %s, 'Closed', 'Not Applicable', '2026-01-01 00:00:00')",
+			(self.NAME, self.NAME),
+		)
+		other.commit()
+		frappe.db.rollback()  # a fresh transaction, then fix its snapshot
+		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
+		_state, carton = stock_posting.lock_carton(self.NAME)  # unchanged: no error
+		self.assertEqual(carton.status, "Closed")
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
+		other.sql(
+			"update `tabCarton` set status = 'Voided', modified = '2026-01-01 00:00:01' where name = %s",
+			self.NAME,
+		)
+		other.commit()
+		# The snapshot still says Closed (REPEATABLE READ); the locked row says Voided.
+		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
+		with self.assertRaises(StaleCarton):
+			stock_posting.lock_carton(self.NAME)
