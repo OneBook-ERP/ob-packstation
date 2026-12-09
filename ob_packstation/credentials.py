@@ -44,7 +44,7 @@ def require_pin(pin) -> str:
 
 
 def require_badge(code) -> str:
-	"""The badge code, or ValidationError unless it is 4 to 64 printable characters (no spaces)."""
+	"""The badge code, or ValidationError unless it is 8 to 64 printable characters (no spaces)."""
 	if not isinstance(code, str) or not BADGE_PATTERN.fullmatch(code):
 		frappe.throw(_("A badge code is 8 to 64 printable characters without spaces"), frappe.ValidationError)
 	return code
