@@ -15,8 +15,12 @@ CARTON = "Carton"
 
 
 def get_settings():
-	"""The site's Pack Station Settings (defaults apply until a manager saves them)."""
-	return frappe.get_cached_doc("Pack Station Settings")
+	"""The site's Pack Station Settings (defaults apply until a manager saves them).
+
+	Read from the database, not the shared document cache: one small Singles query, and the posting
+	job and the desk banner can never act on a copy that another process (or a test transaction
+	that was later rolled back) left in the cache."""
+	return frappe.get_doc("Pack Station Settings")
 
 
 def effective_mode(item_row, settings) -> str:
@@ -158,6 +162,8 @@ FAILED = "Failed"
 HELD = "Held"
 CANCELLED = "Cancelled"
 REPOSTABLE = (FAILED, HELD, CANCELLED)
+# Who may repost, cancel a posting or post existing cartons.
+MANAGER_ROLES = ("Pack Station Manager", "System Manager")
 # A manager may pin a Work Order on a carton that has no Stock Entry yet.
 PINNABLE = (PENDING, HELD, FAILED, CANCELLED)
 OPEN_WORK_ORDER = ("Not Started", "In Process")
@@ -844,7 +850,7 @@ def error_text(error) -> str:
 @frappe.whitelist(methods=["POST"])
 def repost_carton(code: str) -> str:
 	"""Post a Failed, Held or Cancelled carton again now (Pack Station Manager)."""
-	frappe.only_for(("Pack Station Manager", "System Manager"))
+	frappe.only_for(MANAGER_ROLES)
 	if not posting_enabled():
 		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
 	with explain_retry(RETRY_MESSAGES["post"]):
@@ -875,7 +881,7 @@ def cancel_posting(carton: str, reason: str | None = None) -> str:
 
 	Never touches a Stock Entry: a carton with one is refused (cancel the entry in ERPNext instead).
 	Repost can bring the carton back later."""
-	frappe.only_for(("Pack Station Manager", "System Manager"))
+	frappe.only_for(MANAGER_ROLES)
 	reason = " ".join((reason or "").split())
 	if not reason:
 		frappe.throw(_("Give a reason for cancelling the posting"))
@@ -1256,7 +1262,6 @@ def serial_batch_active() -> int:
 
 # Cartons queued by one "Post existing cartons" call; the manager runs it again for the rest.
 POST_EXISTING_LIMIT = 500
-MANAGER_ROLES = ("Pack Station Manager", "System Manager")
 
 
 @frappe.whitelist(methods=["POST"])

@@ -79,6 +79,23 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		# Frappe no longer imports <app>/workspace_sidebar/ and nags apps that still ship one.
 		self.assertFalse(os.path.exists(os.path.join(APP_PATH, "workspace_sidebar")))
 
+	def test_number_cards_show_the_card_labels(self):
+		# the workspace shows a row's own label, so each row carries the card's current label
+		workspace = frappe.get_doc("Workspace", WORKSPACE)
+		for row in workspace.number_cards:
+			with self.subTest(card=row.number_card_name):
+				self.assertEqual(row.label, frappe.db.get_value("Number Card", row.number_card_name, "label"))
+		self.assertEqual(
+			frappe.get_all(
+				"Number Card", filters={"label": "Cartons Waiting to Post (incl. drafts)"}, pluck="name"
+			),
+			["Cartons Waiting to Post"],
+		)
+
+	def test_the_carton_list_does_not_repeat_the_carton_code(self):
+		# The carton code is the record name, which the list already shows as its ID column.
+		self.assertFalse(frappe.get_meta("Carton").get_field("carton_code").in_list_view)
+
 	def test_migrate_installed_the_workspace(self):
 		workspace = frappe.get_doc("Workspace", WORKSPACE)
 		self.assertEqual(workspace.module, "Pack Station")
@@ -185,7 +202,7 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		self.assertEqual(frappe.db.count("Sidebar", {"module": "Pack Station"}), 1)
 		self.assertEqual(frappe.db.count("Dock", {"app": "ob_packstation", "standard": 1}), 1)
 		self.assertEqual(frappe.db.count("Desktop Icon", {"label": ICON}), 1)
-		self.assertEqual(frappe.db.count("Print Format", {"doc_type": "Carton"}), 1)
+		self.assertEqual(frappe.db.count("Print Format", {"name": "Carton Label"}), 1)
 		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Workspace", "parent": WORKSPACE}), 3)
 		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Desktop Icon", "parent": ICON}), 3)
 		self.assertEqual(
@@ -232,7 +249,8 @@ class TestRoleGates(IntegrationTestCase):
 		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
 		# settings, stations and operators are manager-only doctypes: their shortcuts are hidden
 		self.assertIn("Carton", shortcuts)
-		self.assertNotIn("Pack Station Settings", shortcuts)
+		for manager_only in ("Pack Station Settings", "Pack Station", "Pack Operator"):
+			self.assertNotIn(manager_only, shortcuts)
 
 	def test_a_manager_reaches_pack_station_settings(self):
 		frappe.set_user(self.make_user("ws-manager2@example.com", "Pack Station Manager"))
@@ -337,6 +355,15 @@ class TestPostExistingCartons(IntegrationTestCase):
 		after_commit.assert_called_once()
 		after_commit.call_args.args[0]()
 		stock_posting.start_job.assert_called_once_with(waiting)
+
+	def test_a_pending_carton_is_not_queued_again(self):
+		self.enable()
+		pending = self.make_carton(stock_status="Pending")
+		with patch.object(stock_posting, "after_commit") as after_commit:
+			result = post_existing_cartons(station=self.station)
+		self.assertEqual((result["queued"], result["more"]), (0, False))
+		after_commit.assert_not_called()
+		self.assertEqual(self.status(pending), "Pending")
 
 	def test_queues_only_the_date_range_and_station(self):
 		self.enable()
