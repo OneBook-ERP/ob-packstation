@@ -30,6 +30,164 @@ Untick **All Stations** to list the stations an operator may use. Operators cann
 Stations fetch their operators with `get_station_operators` (station API user only, POST only), cache them and check PINs offline. Each Carton records who packed it (`operator`, logged in when it opened) and who closed it (`closed_by`); both are read-only. An operator id the ERP does not know is left out of the link and noted for review, never refused.
 A short PIN can be brute-forced from its hash by anyone holding a station's database: treat a lost station like a lost key and change the PINs of its operators.
 
+### Stock posting
+
+With stock posting on, every carton a station sends becomes finished-goods stock in ERPNext: one Stock Entry per carton and, for serial items, one Serial No named by the carton code (the code printed on the label).
+Posting happens afterwards on the server, in a background job. The station syncs cartons exactly as before, and a posting error never refuses or slows a carton: the carton is always stored, and its **Stock Status** shows what happened.
+
+#### The two modes
+
+| Mode | What one carton makes | Use it when |
+|---|---|---|
+| **Receive Finished Goods** (default) | A submitted **Material Receipt** into the target warehouse, valued at the item's valuation rate. | You do not plan production in ERPNext, or you only want finished stock counted. No BOM or Work Order is needed. |
+| **Complete Work Order** | A submitted **Manufacture** entry against a Work Order, built with ERPNext's own Work Order builder: raw materials are consumed per the Work Order (backflush or transfer for manufacture), the finished good goes to the Work Order's FG warehouse, and the Work Order's produced quantity goes up. | Planners create BOMs and Work Orders, and you want raw-material consumption and Work Order progress from the packing line. |
+
+Complete Work Order, in detail:
+- The carton uses the Work Order pinned on it, if that one still has room; otherwise the **oldest** submitted Work Order for the item and company that is Not Started or In Process, does not track semi-finished goods, and has room for the carton. Room follows ERPNext's own checks: quantity, the Manufacturing Settings over-production allowance, process loss and draft Manufacture entries.
+- **No open Work Order at all:** the carton is **Held** ("No Work Order ..."), or received as finished goods (a Material Receipt) when **If No Work Order** is "Receive as finished goods".
+- **Open Work Orders, but none has room:** the carton is **Failed** with "No open Work Order for item X has room for N (oldest W has R left): raise it, create a new one or pin one". It is never received instead, because production was planned.
+- A completed Work Order is no longer open. The next carton of that item is Held (or received, per If No Work Order); it never posts past the Work Order's quantity.
+- ERPNext's own refusals (missing raw material, nothing transferred to WIP, Job Cards not completed) fail the carton with ERPNext's text.
+- The mode needs Manufacturing Settings "Make Serial No / Batch from Work Order" **off**: on, it would replace the carton codes as serial numbers. Settings and the posting job refuse Complete Work Order while it is on.
+- Pinning a Work Order: a Pack Station Manager calls `ob_packstation.stock_posting.pin_work_order(carton, work_order)` (POST). There is no desk button for it yet. A Held carton goes back to Pending and is queued; a Failed or Cancelled carton uses the pin on its next retry or Repost.
+
+The mode is a site default, and can be overridden per item: on a Pack Station's **Other Items** row, and for the station's own default item on the Pack Station's Stock section (**Production Mode**, **Stock Basis**, **Allow Zero Valuation Rate**). "Use Site Default" follows Pack Station Settings.
+
+#### Pack Station Settings
+
+| Field | Default | Meaning |
+|---|---|---|
+| Enable Stock Posting | off | Off: cartons are recorded only (Stock Status "Not Applicable"). |
+| Default Mode | Receive Finished Goods | See above. |
+| Default Stock Basis | Carton | What one carton posts (below). |
+| Default Target Warehouse | empty | Receive Finished Goods only. A Pack Station's **Target Warehouse** overrides it. Complete Work Order always uses the Work Order's FG warehouse. With neither, the carton fails: "No target warehouse: set one on Pack Station X or in Pack Station Settings". |
+| Submit Stock Entries | on | Off: each entry is left as a draft (carton Stock Status "Draft"). Submitting the draft in ERPNext turns the carton Posted. |
+| If No Work Order | Hold for review | Complete Work Order only: Hold for review, or Receive as finished goods. |
+| Posting User | Administrator | Entries are made as this user. It needs Work Order read and Stock Entry create and submit. |
+| Max Attempts | 5 | Automatic retries of a failed posting before it waits for a manager's Repost. At least 1. |
+
+When posting is turned on, or the default mode or basis changes, saving the settings checks every enabled station and item against them (missing UOM conversions, serial items with a Pack or Piece basis, the Manufacturing serial switch) and names every problem in one message. A Pack Station is checked the same way when its items or overrides change.
+
+#### Stock basis, units and serial numbers
+
+- **Carton** (default): one carton is 1 unit of the item's stock UOM (for example 1 Box). A partial carton also posts 1; its real piece count stays on the Carton.
+- **Pack**: the carton's pack count, in a UOM named exactly **`Pack`**.
+- **Piece**: the carton's piece count, in a UOM named exactly **`Piece`**.
+- For Pack and Piece, the UOM must exist and be in the item's (or its template's) UOM Conversion table. ERPNext's global fallback to 1 is not used: a missing row is refused ("Missing UOM conversion Pack for item X"). If the stock UOM must be a whole number, the conversion must give a whole number.
+- **One Serial No per carton:** when the basis is Carton and the item has serial numbers, the carton code becomes the Serial No, created by ERPNext's Serial and Batch Bundle on submit. The Serial No shows the receipt or Manufacture entry, and the carton code on the label finds it.
+- Serial numbers need the Carton basis. A serial item cannot post by Pack or Piece: a serial number is one unit. Pack and Piece items post by quantity without serials; the Stock Entry remarks ("Pack Station carton X from station Y") and the Carton's Stock Entry link are the trace.
+- **Valuation:** the item's valuation rate is used. If it is zero, the carton fails with "Item has no valuation rate: X", unless **Allow Zero Valuation Rate** is ticked for that item on the station. In Complete Work Order the finished good's value comes from its raw materials ("Finished good X would be valued at zero: its raw materials have no valuation rate"). A made-up cost is never written.
+
+#### Roles
+
+| Role | May |
+|---|---|
+| Pack Station Manager | Edit Pack Station Settings, Pack Stations and Pack Operators (not their PIN or badge). Read and export cartons. Repost, Cancel posting, Post existing cartons, pin a Work Order, Enable stock tracking. Has no write on Carton and no Item write: the actions write through their own checks. |
+| Pack Station User | Read cartons, the workspace, cards, charts and all four reports. |
+| System Manager | Everything above. **Credentials stay System Manager only:** Set PIN and Set Badge on a Pack Operator. |
+| System Manager or Stock Manager | Switch on the Stock Settings serial setting (below). |
+
+Nobody can delete a Carton. The station API user stays role-less (see "Station API user").
+
+#### Enabling stock tracking on items
+
+Cartons post only for stock items. For each item a station packs:
+
+1. **Serial switch (once per site).** ERPNext needs Stock Settings "Activate Serial / Batch No for Item" before any item can have serial numbers. A System Manager or Stock Manager presses **Pack Station Settings > Stock > Activate serial numbers**, and confirms. This is site-wide and **cannot be undone** once items have serial numbers: ERPNext then refuses to switch it off. Who switched it on, and when, is recorded as a comment on Pack Station Settings.
+2. **Enable stock tracking.** A Pack Station Manager presses **Stock > Enable stock tracking** on the Pack Station (for its default item) or the button on an Other Items row (save the station first). The item becomes a stock item. It also gets serial numbers when the serial switch is on and every station that lists it posts it by Carton; otherwise the reply says why not. The change goes through the Item document (ERPNext's validation, version history) and leaves a comment on the Item. An item already tracked is left alone, and an item no station lists is refused.
+3. **Items with history are refused.** ERPNext does not allow these changes on an item with submitted documents. The action uses ERPNext's own list (Sales and Purchase Orders, Work Orders, BOMs, invoices, delivery notes, receipts, Stock Entries and so on, depending on the field) plus any stock ledger entry, and refuses with "Item X has submitted <DocType> history; use a new item code or clean up first (<DocType> <name>)". Drafts do not block. **What to do:** create a new item code for the packed product and put that on the station, or clean up the history in ERPNext first. The app never removes history and never removes serial numbers from an item.
+
+#### Work Orders with operations (Job Cards)
+
+A Work Order whose BOM has operations needs its Job Cards to report completed quantity before ERPNext accepts a Manufacture entry. Until they do, every carton against it fails with ERPNext's message ("Operation ... is not completed ..."). This version does not update Job Cards; that is phase 2. Because the oldest Work Order with room is picked, such a Work Order holds up the item's cartons until its Job Cards are completed, or a manager pins another Work Order. Use Work Orders without operations for packing in this version. Work Orders that track semi-finished goods are never picked.
+
+#### Stock Status of a carton
+
+| Status | Meaning |
+|---|---|
+| Not Applicable | Posting was off when the carton arrived, or the carton was voided before it posted. |
+| Pending | Queued; the job (or the sweeper) will post it. |
+| Draft | Entry created but not submitted (Submit Stock Entries off). Counts as waiting. |
+| Posted | Entry submitted. |
+| Failed | The posting raised an error, shown in Stock Error. Retried automatically (below). |
+| Held | Complete Work Order found no open Work Order. **A person must act:** create and submit a Work Order, then Repost (or pin it). **Held cartons are never swept or retried automatically.** |
+| Cancelled | Its Stock Entry was cancelled in ERPNext, or a manager pressed Cancel posting. It can be reposted. |
+
+- **Retries:** a scheduled sweeper runs every 5 minutes (the site scheduler and a background worker must run). It queues Pending cartons, and Failed cartons below Max Attempts once 5 minutes × attempts have passed since the carton last changed.
+- **One entry per carton:** the job locks the Carton, re-checks its Stock Entry link (drafts count), and creates the entry in the same transaction as the link. A resent carton, a second job or a Repost cannot make a second entry.
+- **Corrections:** a posted carton cannot be voided. To undo, cancel its Stock Entry in ERPNext. The carton becomes Cancelled (the Serial No is kept and reused by a repost), and can then be reposted. Deleting a carton's draft entry returns the carton to Pending, and the sweeper makes a new draft.
+- The Carton form shows the Stock section, a headline with the mode and basis that apply, links to the Stock Entry, Work Order and Serial No, and a **Repost** button (Failed, Held or Cancelled with no entry; managers only).
+
+#### Packing workspace, reports, cards and charts
+
+- The workspace is named **Packing** (`/desk/packing`): the name "Pack Station" would take the Pack Station list's URL.
+- **Apps-mode sites:** open it from the **Pack Station** entry on the ERPNext rail. **Icon-grid sites** (Desktop Settings set to desktop icons) also get a **Pack Station** desktop icon, imported on migrate, and may show a generated "Packing" icon too.
+- It shows seven number cards, three charts, shortcuts (a user sees only those they may read) and links to the reports, the Pack Station doctypes and ERPNext's Work Order, BOM, Stock Entry, Serial No and Item. The module sidebar has the same links.
+- **Number cards:** Cartons today; Pieces today; Cartons Waiting to Post (incl. drafts), which counts Pending and Draft; Failed postings; Held (no Work Order); Stations seen in the last 5 minutes; Labels skipped (30 days).
+- **Charts:** Cartons per Day (last month), Cartons per Station, and Pieces per Item (both over today and the 30 days before). All count Closed cartons only.
+- **Reports:**
+  - **Carton Register:** cartons by closed date (default the last 7 days), station, item, operator, stock status and label status.
+  - **Station Health:** one row per station with online (enabled and seen in the last 5 minutes), last seen, sync backlog, scale and printer state, software version, and cartons today.
+  - **Posting Exceptions:** Failed and Held cartons with the error and attempts, and no date limit by default, so an old failure stays listed. Managers get two row buttons:
+    - **Repost** posts the carton again now.
+    - **Cancel posting** asks for a reason, and makes a Failed, Held or Pending carton Cancelled. It never touches a Stock Entry: a carton that has one is refused ("cancel that entry in ERPNext instead"). Repost brings the carton back later.
+  - **Label Exceptions:** skipped labels (default the last 31 days) with who skipped them and why.
+  - Reports show at most 5000 rows and say so.
+- The Carton list shows the stock status as its indicator, and the label status.
+
+#### Post existing cartons
+
+Cartons received while posting was off stay **Not Applicable**: turning posting on does not post them. To post them, a manager turns posting on and saves, then presses **Pack Station Settings > Post existing cartons**. The Carton list menu has the same item, which opens Settings.
+- Optional filters: a closed-date range (at most a year) and a station.
+- It queues Closed, Not Applicable cartons, oldest first, at most 500 per run. Run it again while it says more cartons match.
+- It does not touch Held, Failed or Cancelled cartons; use Repost for those.
+
+#### Upgrading
+
+Upgrade the ERPNext app (`bench migrate`) **before** the stations.
+- **A new station with an older app:** the station's telemetry (below) is harmless. Frappe drops query values a method does not name, and the config still returns.
+- **The general rule still applies:** a station can call a method an older app lacks. Frappe answers an unknown method with **417** "Failed to get method", not 404. For label outcomes (`update_label`) the station then marks them rejected and does not resend them; the station runbook has the recovery.
+- Migrate installs the roles, workspace, sidebar, rail entry, cards, charts, reports and the Carton Label print format. Posting stays off until a manager turns it on.
+
+#### Station telemetry
+
+On each config pull a station may send `sync_pending` (cartons waiting to sync), `scale_state`, `printer_state` (connected, searching, not_found, error or simulated) and `software_version`.
+- They are stored read-only on the Pack Station ("Station" section) and shown in Station Health.
+- Bad values are dropped and never fail the pull. A value not sent leaves the stored one unchanged.
+- Older stations send nothing, so these columns stay empty.
+
+#### Known limitations
+
+- **Cancelling a non-serial carton twice:** only the carton's last cancelled entry is tracked. Take a carton that was cancelled (E1), reposted (E2), and cancelled again. An amendment of E1 is then no longer tied to the carton: the carton still reads Cancelled, and a Repost can receive it a second time. For a serial carton ERPNext's own serial checks should refuse the second receipt of the same Serial No (not tested for this case); a Pack or Piece (non-serial) carton has no such guard. Do not amend a carton's older cancelled entries; use Repost.
+- **Amending a cancelled entry:** amending the carton's last cancelled entry links the amendment to the carton. The amendment is refused once the carton has another entry. Older cancelled entries are not covered (above).
+- **Submit Stock Entries off:** two jobs running at the same moment can each create a draft for the last room on a Work Order. No stock posts wrongly, because ERPNext refuses the extra draft at submit; delete it.
+- **Work Orders that belong to a Production Plan:** ERPNext locks the plan row before the Work Order, and the posting job locks the Work Order first. A carton posting and a desk Manufacture or cancel on the same Work Order can therefore deadlock. The job retries; the desk user sees an error and tries again. No data is harmed.
+- **Posting date:** entries carry the date the job runs, not the carton's closed time. A carton closed just before midnight, a repost days later, or Post existing cartons posts on the day it runs.
+- **Job Cards:** see "Work Orders with operations" above.
+- **Pinning a Work Order:** an API only, no desk button yet.
+
+#### Troubleshooting
+
+| You see | Cause and fix |
+|---|---|
+| Carton stays **Not Applicable** | Posting was off when it arrived. Turn posting on, then **Post existing cartons**. |
+| Carton stays **Pending** | The job did not run. Check that the site scheduler and a background worker are running; the sweeper queues Pending cartons every 5 minutes. |
+| "Item has no valuation rate: X" | Give the item a valuation rate, or tick Allow Zero Valuation Rate for it on the station. Then Repost. |
+| "Item X is not a stock item" | Enable stock tracking for the item (see above). Then Repost. |
+| "No target warehouse: ..." | Set Default Target Warehouse in Settings, or Target Warehouse on the station. |
+| "Missing UOM conversion Pack for item X" | Create the UOM `Pack` or `Piece` and add it to the item's UOM Conversion table, or use the Carton basis. |
+| "Serial tracking needs the Carton basis ..." | A serial item cannot post by Pack or Piece. Use the Carton basis, or a non-serial item. |
+| **Held**, "No Work Order: ..." | Create and submit a Work Order for the item, then Repost (or pin it). Held cartons are not retried by themselves. |
+| "No open Work Order for item X has room for N ..." | Raise the Work Order, create a new one, or pin one with room. The sweeper retries Failed cartons. |
+| "Operation ... is not completed ..." | The Work Order has operations: complete its Job Cards, or pin a Work Order without operations. |
+| "... units of Item ... needed in Warehouse ..." | Raw material is missing in the source or WIP warehouse. Receive or transfer it, then Repost. |
+| "Turn off 'Make Serial No / Batch from Work Order' ..." | Switch that off in Manufacturing Settings to use Complete Work Order. |
+| "No serial numbers: a System Manager or Stock Manager must first turn on ..." | Activate serial numbers in Pack Station Settings, then press Enable stock tracking again. |
+| "Item X has submitted ... history; use a new item code or clean up first" | Use a new item code for the packed product (see above). |
+| "... changed while posting - post it again" | Another posting or a desk change touched the carton or Work Order at the same moment. Press the button again. |
+| Failed after Max Attempts | It is no longer retried. Fix the cause, then Repost. |
+| Station Health shows no backlog, device states or version | The station runs older software; telemetry appears after it is upgraded. |
+
 ### Contributing
 
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:

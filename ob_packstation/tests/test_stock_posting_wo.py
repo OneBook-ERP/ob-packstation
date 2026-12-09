@@ -23,8 +23,9 @@ RECEIVE = "Receive Finished Goods"
 TRANSFERRED = "Material Transferred for Manufacture"
 
 
-class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
-	"""Mode A: a carton completes (part of) a Work Order with one Manufacture entry."""
+class WorkOrderFixtures(PostingFixtures):
+	"""Mode A fixtures on top of PostingFixtures: Stores, WIP and FG warehouses, a raw material in
+	stock, a submitted BOM for the serial item, known Manufacturing Settings; all rolled back."""
 
 	def setUp(self):
 		super().setUp()
@@ -130,6 +131,27 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		manager = self.make_user("psp-manager@example.com")
 		frappe.get_doc("User", manager).add_roles("Pack Station Manager")
 		return manager
+
+	def pack_item(self):
+		"""A non-serial item packed 24 to a Pack (Pack basis) and its BOM."""
+		item = self.make_item("PSP-PACK", rate=2, conversions=[("Pack", 24)])
+		self.add_row(item, stock_basis="Pack")
+		return item, self.make_bom(item, rm_qty=1)
+
+	def pack_work_order(self, qty):
+		"""The Pack item and one Work Order for it."""
+		item, bom = self.pack_item()
+		return item, self.make_work_order(qty=qty, item=item, bom=bom)
+
+	def no_room(self, item, need, order, left):
+		return (
+			f"No open Work Order for item {item} has room for {need} "
+			f"(oldest {order} has {left} left): raise it, create a new one or pin one"
+		)
+
+
+class TestWorkOrderPosting(WorkOrderFixtures, IntegrationTestCase):
+	"""Mode A: a carton completes (part of) a Work Order with one Manufacture entry."""
 
 	# -- completing a work order ------------------------------------------------------
 
@@ -336,23 +358,6 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		self.assertFalse(carton.stock_entry)
 		self.assertEqual(self.manufacture_entries(order), [])
 		self.assertFalse(frappe.db.exists("Serial No", carton.name))
-
-	def pack_item(self):
-		"""A non-serial item packed 24 to a Pack (Pack basis) and its BOM."""
-		item = self.make_item("PSP-PACK", rate=2, conversions=[("Pack", 24)])
-		self.add_row(item, stock_basis="Pack")
-		return item, self.make_bom(item, rm_qty=1)
-
-	def pack_work_order(self, qty):
-		"""The Pack item and one Work Order for it."""
-		item, bom = self.pack_item()
-		return item, self.make_work_order(qty=qty, item=item, bom=bom)
-
-	def no_room(self, item, need, order, left):
-		return (
-			f"No open Work Order for item {item} has room for {need} "
-			f"(oldest {order} has {left} left): raise it, create a new one or pin one"
-		)
 
 	def test_over_production_fails_with_no_room_and_reposts_once_the_order_is_raised(self):
 		item, order = self.pack_work_order(qty=24)
