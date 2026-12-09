@@ -7,7 +7,16 @@ from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
 from ob_packstation import credentials
 
-LOOKUP_FIELDS = ["name", "item", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"]
+LOOKUP_FIELDS = [
+	"name",
+	"item",
+	"pack_count",
+	"qty",
+	"total_weight_grams",
+	"closed_at",
+	"is_partial",
+	"status",
+]
 CARTON_FIELDS = [
 	"carton_code",
 	"item",
@@ -20,6 +29,7 @@ CARTON_FIELDS = [
 	"is_partial",
 	"closed_at",
 	"reprint_count",
+	"packs_per_carton",
 ]
 # Who packed (logged in when the carton opened) and who closed it; optional for older stations.
 OPERATOR_FIELDS = {"operator_id": "operator", "closed_by_id": "closed_by"}
@@ -27,6 +37,11 @@ OPERATOR_KEYS = ["operator_id", "full_name", "role", "pin_salt", "pin_iterations
 
 
 REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
+# The label outcome a station reports once the label printed or a supervisor skipped it.
+LABEL_STATUSES = ("Printed", "Skipped")
+LABEL_KEYS = ["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason"]
+
+
 # Without these a carton would publish a piece count that ignores the items in each pack.
 QUANTITY_FIELDS = ["items_per_pack", "qty"]
 
@@ -37,7 +52,7 @@ def to_system_datetime(value, field):
 		return None
 	try:
 		moment = get_datetime(value)
-	except (ValueError, TypeError, OverflowError):
+	except ValueError, TypeError, OverflowError:
 		moment = None
 	if moment is None:
 		frappe.throw(_("{0} is not a valid timestamp").format(field), frappe.ValidationError)
@@ -64,12 +79,17 @@ def validate_payload(payload):
 		isinstance(pack, dict) and is_number(pack.get("sequence")) and is_number(pack.get("weight_grams"))
 		for pack in packs
 	):
-		frappe.throw(_("Packs must be a list of objects with numeric sequence and weight_grams"), frappe.ValidationError)
+		frappe.throw(
+			_("Packs must be a list of objects with numeric sequence and weight_grams"),
+			frappe.ValidationError,
+		)
 	validate_quantity(payload)
 	for field in OPERATOR_FIELDS:
 		value = payload.get(field)
 		if value is not None and not isinstance(value, str):
 			frappe.throw(_("{0} must be text").format(field), frappe.ValidationError)
+	if payload.get("label_status") is not None:
+		read_label(*(payload.get(key) for key in LABEL_KEYS))
 
 
 def validate_numbers(payload):
@@ -77,6 +97,12 @@ def validate_numbers(payload):
 	for field in ("pack_count", "total_weight_grams", "qty"):
 		if field in payload and not is_number(payload[field]):
 			frappe.throw(_("{0} must be a number").format(field), frappe.ValidationError)
+	if "packs_per_carton" in payload:
+		packs = payload["packs_per_carton"]
+		if not is_number(packs) or packs <= 0 or packs != int(packs):
+			frappe.throw(
+				_("packs_per_carton must be a whole number greater than zero"), frappe.ValidationError
+			)
 	if "items_per_pack" in payload:
 		items = payload["items_per_pack"]
 		if not is_number(items) or items <= 0 or items != int(items):
@@ -177,13 +203,24 @@ def receive_carton(carton) -> dict:
 	created = not carton_exists(code) and insert_carton(payload, station)
 	if not created:
 		validate_owner(code, station)
+		if payload.get("label_status") is not None:
+			# The first post's reply was lost and the label was done since: record it now. A
+			# contradiction is noted for review but never refuses the carton itself.
+			apply_label(code, read_label(*(payload.get(key) for key in LABEL_KEYS)), refuse_conflict=False)
 	touch_station(station)
-	return {"carton_code": code, "created": bool(created)}
+	return {
+		"carton_code": code,
+		"created": bool(created),
+		"label_status": frappe.db.get_value("Carton", code, "label_status"),
+	}
 
 
 def touch_station(station: frappe._dict):
-	"""Record contact; the flag makes Frappe commit even for a GET request."""
-	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime())
+	"""Record contact; the flag makes Frappe commit even for a GET request.
+
+	modified is left alone: a station calls every few seconds, and a bumped timestamp would stop
+	anyone saving the Pack Station form in Desk (and hide who last changed it)."""
+	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime(), update_modified=False)
 	frappe.flags.commit = True
 
 
@@ -197,7 +234,9 @@ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None)
 	"""Reasons a person should look at this carton; empty when it looks normal.
 
 	A carton of a listed item is checked against that item's settings; any other item is noted
-	and checked against the default item's settings."""
+	and checked against the default item's settings. A station that sends its packs_per_carton
+	snapshot is checked against that snapshot (the settings when the carton opened), so a later
+	change of the settings in the ERP never notes the cartons packed before it."""
 	notes = []
 	settings = listed or item_config(station)
 	if listed is None:
@@ -206,17 +245,21 @@ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None)
 				payload["item"], station.station_code, station.item
 			)
 		)
-	is_full = len(payload["packs"]) == settings["packs_per_carton"]
+	snapshot = "packs_per_carton" in payload
+	per_carton = int(payload["packs_per_carton"]) if snapshot else settings["packs_per_carton"]
+	is_full = len(payload["packs"]) == per_carton
 	if bool(payload.get("is_partial")) == is_full:
 		notes.append(
 			_("{0} packs with is_partial={1}; the station packs {2} per carton").format(
-				len(payload["packs"]), int(bool(payload.get("is_partial"))), settings["packs_per_carton"]
+				len(payload["packs"]), int(bool(payload.get("is_partial"))), per_carton
 			)
 		)
 	items = payload["items_per_pack"]
-	if items != settings["items_per_pack"]:
+	if not snapshot and items != settings["items_per_pack"]:
 		notes.append(
-			_("{0} items per pack; the station packs {1} items per pack").format(items, settings["items_per_pack"])
+			_("{0} items per pack; the station packs {1} items per pack").format(
+				items, settings["items_per_pack"]
+			)
 		)
 	return "\n".join(notes)
 
@@ -227,6 +270,11 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 	An item not listed for the station is stored and flagged for review, never rejected."""
 	listed = next((row for row in station_items(station) if row["item"] == payload["item"]), None)
 	operators, unknown = carton_operators(payload)
+	label = None
+	if payload.get("label_status") is not None:
+		label = read_label(*(payload.get(key) for key in LABEL_KEYS))
+		label, unknown_skipper = label_values(label)
+		unknown += unknown_skipper
 	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown]))
 	document = frappe.get_doc(
 		{
@@ -246,8 +294,10 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 				for pack in payload["packs"]
 			],
 			**{field: payload.get(field) for field in CARTON_FIELDS},
+			"packs_per_carton": int(payload["packs_per_carton"]) if "packs_per_carton" in payload else None,
 			"items_per_pack": int(payload["items_per_pack"]),
 			"qty": int(payload["qty"]),
+			**(label or {}),
 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
 		}
 	)
@@ -320,7 +370,9 @@ def set_badge(operator, badge_code) -> dict:
 		if not frappe.db.is_unique_key_violation(error):
 			raise
 		refuse_taken_badge()
-	frappe.get_doc("Pack Operator", name).add_comment("Info", _("Badge changed") if digest else _("Badge removed"))
+	frappe.get_doc("Pack Operator", name).add_comment(
+		"Info", _("Badge changed") if digest else _("Badge removed")
+	)
 	return {"operator": name, "badge_set": digest is not None}
 
 
@@ -385,7 +437,6 @@ def lookup_carton(code: str) -> dict:
 	}
 
 
-
 @frappe.whitelist()
 def update_reprint(carton_code, reprint_count) -> dict:
 	"""Raise the reprint count of the station's own carton; lower or equal values change nothing."""
@@ -402,3 +453,111 @@ def update_reprint(carton_code, reprint_count) -> dict:
 		frappe.db.set_value("Carton", carton_code, "reprint_count", stored)
 	touch_station(station)
 	return {"carton_code": carton_code, "reprint_count": stored}
+
+
+@frappe.whitelist(methods=["POST"])
+def update_label(carton_code, label_status, label_printed_at, skipped_by=None, reason=None) -> dict:
+	"""Record the label outcome of the station's own carton, once: Pending moves to Printed or
+	Skipped. Repeating the same outcome changes nothing; a different later outcome is refused
+	(ValidationError) and noted on the carton for review."""
+	station = get_calling_station()
+	label = read_label(label_status, label_printed_at, skipped_by, reason)
+	owner = frappe.db.get_value("Carton", carton_code, "station") if isinstance(carton_code, str) else None
+	if not owner:
+		frappe.throw(_("Carton {0} does not exist").format(carton_code), frappe.ValidationError)
+	if owner != station.name:
+		raise frappe.PermissionError(_("Carton belongs to another pack station"))
+	stored = apply_label(carton_code, label, refuse_conflict=True)
+	touch_station(station)
+	return {"carton_code": carton_code, "label_status": stored}
+
+
+def read_label(label_status, label_printed_at, skipped_by, reason) -> dict:
+	"""The label outcome as Carton values, or ValidationError when it is not a complete outcome."""
+	if label_status not in LABEL_STATUSES:
+		frappe.throw(_("label_status must be Printed or Skipped"), frappe.ValidationError)
+	if not isinstance(label_printed_at, str) or not label_printed_at:
+		frappe.throw(_("label_printed_at is required"), frappe.ValidationError)
+	if skipped_by is not None and not isinstance(skipped_by, str):
+		frappe.throw(_("skipped_by must be text"), frappe.ValidationError)
+	if reason is not None and not isinstance(reason, str):
+		frappe.throw(_("reason must be text"), frappe.ValidationError)
+	if label_status == "Skipped" and not (reason or "").strip():
+		frappe.throw(_("A skipped label needs a reason"), frappe.ValidationError)
+	skipped = label_status == "Skipped"
+	return {
+		"label_status": label_status,
+		"label_printed_at": to_system_datetime(label_printed_at, "label_printed_at"),
+		"label_skipped_by": (skipped_by or None) if skipped else None,
+		"label_skip_reason": reason.strip() if skipped else None,
+	}
+
+
+def label_values(label: dict) -> tuple[dict, list[str]]:
+	"""Carton values for a label outcome, and a review note for a skipper the ERP does not know."""
+	skipper = label["label_skipped_by"]
+	if skipper and not frappe.db.exists("Pack Operator", skipper):
+		return {**label, "label_skipped_by": None}, [
+			_("label_skipped_by {0} is not a Pack Operator").format(skipper)
+		]
+	return label, []
+
+
+def apply_label(code: str, label: dict, refuse_conflict: bool) -> str:
+	"""Store a label outcome on a carton still Pending; the label status stored afterwards.
+
+	The same outcome again is a no-op. A different outcome is noted on the carton and, when
+	refuse_conflict, refused."""
+	row = frappe.db.get_value("Carton", code, [*LABEL_KEYS, "review_note"], as_dict=True, for_update=True)
+	values, unknown = label_values(label)
+	current = row.label_status or "Pending"
+	if current == "Pending":
+		note = "\n".join(filter(None, [row.review_note, *unknown]))
+		frappe.db.set_value("Carton", code, {**values, "review_note": note})
+		return values["label_status"]
+	if same_label(row, label):
+		return current
+	conflict = _("Station reported label {0} at {1} (by {2}: {3}), but the label was already {4}").format(
+		label["label_status"],
+		label["label_printed_at"],
+		label["label_skipped_by"] or "-",
+		label["label_skip_reason"] or "-",
+		current,
+	)
+	note = "\n".join(filter(None, [row.review_note, conflict]))
+	frappe.db.set_value("Carton", code, "review_note", note, update_modified=False)
+	if refuse_conflict:
+		# The refusal rolls the request back; the note is written again after that, on its own.
+		frappe.db.after_rollback.add(lambda: keep_review_note(code, conflict))
+		frappe.throw(conflict, frappe.ValidationError)
+	return current
+
+
+def keep_review_note(code: str, conflict: str):
+	"""Append a conflict note to a carton and commit it (runs after a refused request's rollback)."""
+	existing = frappe.db.get_value("Carton", code, "review_note")
+	if existing is None and not frappe.db.exists("Carton", code):
+		return
+	if conflict not in (existing or ""):
+		frappe.db.set_value(
+			"Carton",
+			code,
+			"review_note",
+			"\n".join(filter(None, [existing, conflict])),
+			update_modified=False,
+		)
+		frappe.db.commit()
+
+
+def same_label(row, label: dict) -> bool:
+	"""True when the stored outcome is the reported one (an unknown skipper is stored as empty)."""
+	stored_skipper = row.label_skipped_by or None
+	reported_skipper = label["label_skipped_by"]
+	if reported_skipper and not frappe.db.exists("Pack Operator", reported_skipper):
+		reported_skipper = None
+	return (
+		row.label_status == label["label_status"]
+		and get_datetime(row.label_printed_at) == label["label_printed_at"]
+		and stored_skipper == reported_skipper
+		and (row.label_skip_reason or None) == label["label_skip_reason"]
+	)

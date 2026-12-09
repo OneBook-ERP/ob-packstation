@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 18:00:00.000000",
+ "modified": "2026-12-09 12:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -16,6 +16,7 @@
   "operator",
   "closed_by",
   "pack_count",
+  "packs_per_carton",
   "items_per_pack",
   "qty",
   "total_weight_grams",
@@ -25,6 +26,11 @@
   "item_differs_from_station",
   "review_note",
   "reprint_count",
+  "label_section",
+  "label_status",
+  "label_printed_at",
+  "label_skipped_by",
+  "label_skip_reason",
   "closed_at",
   "received_at",
   "company",
@@ -90,6 +96,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "packs_per_carton",
+   "fieldtype": "Int",
+   "label": "Packs per Carton",
+   "read_only": 1,
+   "description": "The station's packs per carton when the carton opened"
+  },
+  {
    "fieldname": "items_per_pack",
    "fieldtype": "Int",
    "label": "Items per Pack",
@@ -144,6 +157,41 @@
    "fieldname": "reprint_count",
    "fieldtype": "Int",
    "label": "Reprint Count",
+   "read_only": 1
+  },
+  {
+   "fieldname": "label_section",
+   "fieldtype": "Section Break",
+   "label": "Label"
+  },
+  {
+   "fieldname": "label_status",
+   "fieldtype": "Select",
+   "label": "Label Status",
+   "options": "Pending\nPrinted\nSkipped",
+   "default": "Pending",
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "description": "Pending until the station reports the label printed, or skipped by a supervisor (label done by hand)"
+  },
+  {
+   "fieldname": "label_printed_at",
+   "fieldtype": "Datetime",
+   "label": "Label Printed At",
+   "read_only": 1,
+   "description": "When the label printed; for a skipped label, when the supervisor recorded it"
+  },
+  {
+   "fieldname": "label_skipped_by",
+   "fieldtype": "Link",
+   "label": "Label Skipped By",
+   "options": "Pack Operator",
+   "read_only": 1
+  },
+  {
+   "fieldname": "label_skip_reason",
+   "fieldtype": "Small Text",
+   "label": "Label Skip Reason",
    "read_only": 1
   },
   {

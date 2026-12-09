@@ -7,7 +7,9 @@ class PackStation(Document):
 	"""A weighing station: a default item, plus further items the operator may switch to."""
 
 	def validate(self):
-		if not self.is_new() and self.station_code != frappe.db.get_value("Pack Station", self.name, "station_code"):
+		if not self.is_new() and self.station_code != frappe.db.get_value(
+			"Pack Station", self.name, "station_code"
+		):
 			frappe.throw(_("Station Code cannot be changed"), frappe.CannotChangeConstantError)
 		if (self.packs_per_carton or 0) <= 0:
 			frappe.throw(_("Packs per Carton must be greater than zero"))
@@ -15,8 +17,8 @@ class PackStation(Document):
 			frappe.throw(_("Items per Pack must be greater than zero"))
 		if (self.target_weight_grams or 0) <= 0:
 			frappe.throw(_("Target Weight must be greater than zero"))
-		if (self.tolerance_grams or 0) < 0:
-			frappe.throw(_("Tolerance cannot be negative"))
+		if not 0 < (self.tolerance_grams or 0) < self.target_weight_grams:
+			frappe.throw(_("Tolerance must be greater than zero and below the target"))
 		self.validate_items()
 
 	def validate_items(self):

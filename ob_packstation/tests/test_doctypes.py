@@ -32,8 +32,7 @@ class TestDoctypes(IntegrationTestCase):
 				"total_weight_grams": sum(weights),
 				"status": "Closed",
 				"packs": [
-					{"sequence": index + 1, "weight_grams": weight}
-					for index, weight in enumerate(weights)
+					{"sequence": index + 1, "weight_grams": weight} for index, weight in enumerate(weights)
 				],
 			}
 		)
@@ -129,7 +128,12 @@ class TestDoctypes(IntegrationTestCase):
 
 	def test_desk_save_cannot_change_proof_fields(self):
 		self.make_carton("T1-0008", [500, 502]).insert()
-		for field, value in (("target_weight_grams", 400), ("is_partial", 1), ("item", self.item + "x"), ("station", "T2")):
+		for field, value in (
+			("target_weight_grams", 400),
+			("is_partial", 1),
+			("item", self.item + "x"),
+			("station", "T2"),
+		):
 			carton = frappe.get_doc("Carton", "T1-0008")
 			carton.set(field, value)
 			with self.assertRaises(ValidationError):
@@ -148,8 +152,22 @@ class TestDoctypes(IntegrationTestCase):
 
 	def test_proof_fields_are_read_only_and_tracked(self):
 		meta = frappe.get_meta("Carton")
-		for field in ("carton_code", "station", "item", "pack_count", "total_weight_grams", "target_weight_grams",
-			"tolerance_grams", "is_partial", "closed_at", "received_at", "reprint_count", "packs", "items_per_pack", "qty"):
+		for field in (
+			"carton_code",
+			"station",
+			"item",
+			"pack_count",
+			"total_weight_grams",
+			"target_weight_grams",
+			"tolerance_grams",
+			"is_partial",
+			"closed_at",
+			"received_at",
+			"reprint_count",
+			"packs",
+			"items_per_pack",
+			"qty",
+		):
 			self.assertTrue(meta.get_field(field).read_only, field)
 		self.assertTrue(meta.track_changes)
 		self.assertTrue(frappe.get_meta("Pack Station").track_changes)
@@ -207,7 +225,9 @@ class TestDoctypes(IntegrationTestCase):
 		return station
 
 	def other_item(self, index=0):
-		return frappe.get_all("Item", filters={"name": ["!=", self.item]}, limit=index + 1, pluck="name")[index]
+		return frappe.get_all("Item", filters={"name": ["!=", self.item]}, limit=index + 1, pluck="name")[
+			index
+		]
 
 	def test_station_items_are_a_child_table_of_item_settings(self):
 		station = self.station_with_row()
@@ -215,7 +235,10 @@ class TestDoctypes(IntegrationTestCase):
 		station.reload()
 		self.assertEqual(len(station.items), 1)
 		row = station.items[0]
-		self.assertEqual((row.target_weight_grams, row.tolerance_grams, row.packs_per_carton, row.items_per_pack), (4500, 100, 6, 24))
+		self.assertEqual(
+			(row.target_weight_grams, row.tolerance_grams, row.packs_per_carton, row.items_per_pack),
+			(4500, 100, 6, 24),
+		)
 		self.assertEqual(row.enabled, 1)
 		meta = frappe.get_meta("Pack Station Item")
 		self.assertTrue(meta.istable)
@@ -260,9 +283,63 @@ class TestDoctypes(IntegrationTestCase):
 				"target_weight_grams": 500,
 				"tolerance_grams": 10,
 				"packs_per_carton": 12,
-				"items": [{"item": self.other_item(), "target_weight_grams": 400, "tolerance_grams": 5,
-					"packs_per_carton": 8, "items_per_pack": 1}],
+				"items": [
+					{
+						"item": self.other_item(),
+						"target_weight_grams": 400,
+						"tolerance_grams": 5,
+						"packs_per_carton": 8,
+						"items_per_pack": 1,
+					}
+				],
 			}
 		).insert()
 		self.assertEqual(len(second.items), 1)
 
+	def test_default_item_tolerance_is_validated_like_the_rows(self):
+		for tolerance in (0, 500, 600):
+			self.station.reload()
+			self.station.tolerance_grams = tolerance
+			with self.assertRaises(ValidationError, msg=str(tolerance)):
+				self.station.save()
+		self.station.reload()
+		self.station.tolerance_grams = 499
+		self.station.save()
+
+	def test_label_and_snapshot_fields_are_read_only(self):
+		meta = frappe.get_meta("Carton")
+		for field in (
+			"label_status",
+			"label_printed_at",
+			"label_skipped_by",
+			"label_skip_reason",
+			"packs_per_carton",
+		):
+			self.assertTrue(meta.get_field(field).read_only, field)
+		self.assertEqual(
+			meta.get_field("label_status").options.split("\n"), ["Pending", "Printed", "Skipped"]
+		)
+		self.assertEqual(meta.get_field("label_skipped_by").options, "Pack Operator")
+
+	def test_new_carton_label_defaults_to_pending(self):
+		self.assertEqual(self.make_carton("T1-0020", [500]).insert().label_status, "Pending")
+
+	def test_desk_save_cannot_change_a_recorded_label_or_the_snapshot(self):
+		self.make_carton(
+			"T1-0021",
+			[500],
+			label_status="Printed",
+			label_printed_at="2026-12-08 10:00:00",
+			packs_per_carton=12,
+		).insert()
+		for field, value in (
+			("label_status", "Skipped"),
+			("label_status", "Pending"),
+			("label_printed_at", "2026-12-08 11:00:00"),
+			("label_skip_reason", "changed"),
+			("packs_per_carton", 6),
+		):
+			carton = frappe.get_doc("Carton", "T1-0021")
+			carton.set(field, value)
+			with self.assertRaises(ValidationError, msg=field):
+				carton.save()

@@ -6,7 +6,14 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import get_system_timezone
 
-from ob_packstation.api import get_station_config, lookup_carton, receive_carton, update_reprint
+from ob_packstation.api import (
+	get_station_config,
+	get_station_operators,
+	lookup_carton,
+	receive_carton,
+	update_label,
+	update_reprint,
+)
 
 
 class TestStationApi(IntegrationTestCase):
@@ -20,16 +27,20 @@ class TestStationApi(IntegrationTestCase):
 		frappe.set_user(self.user)
 
 	def make_item(self, code):
-		return frappe.get_doc(
-			{
-				"doctype": "Item",
-				"item_code": code,
-				"item_name": code,
-				"item_group": frappe.db.get_value("Item Group", {"is_group": 0}, "name"),
-				"stock_uom": "Nos",
-				"gst_hsn_code": frappe.db.get_value("GST HSN Code", {}, "name"),
-			}
-		).insert(ignore_permissions=True).name
+		return (
+			frappe.get_doc(
+				{
+					"doctype": "Item",
+					"item_code": code,
+					"item_name": code,
+					"item_group": frappe.db.get_value("Item Group", {"is_group": 0}, "name"),
+					"stock_uom": "Nos",
+					"gst_hsn_code": frappe.db.get_value("GST HSN Code", {}, "name"),
+				}
+			)
+			.insert(ignore_permissions=True)
+			.name
+		)
 
 	def make_user(self, email):
 		frappe.get_doc(
@@ -146,7 +157,9 @@ class TestStationApi(IntegrationTestCase):
 		payload.update(item=second, items_per_pack=24, qty=144, target_weight_grams=4500, tolerance_grams=100)
 		self.assertTrue(receive_carton(payload)["created"])
 		carton = frappe.get_doc("Carton", "API1-0001")
-		self.assertEqual((carton.item, carton.target_weight_grams, carton.tolerance_grams), (second, 4500, 100))
+		self.assertEqual(
+			(carton.item, carton.target_weight_grams, carton.tolerance_grams), (second, 4500, 100)
+		)
 		self.assertEqual((carton.items_per_pack, carton.qty), (24, 144))
 		self.assertFalse(carton.item_differs_from_station)
 		self.assertFalse(carton.review_note)
@@ -176,7 +189,7 @@ class TestStationApi(IntegrationTestCase):
 
 	def test_receive_carton_creates_record_and_touches_station(self):
 		result = receive_carton(self.payload())
-		self.assertEqual(result, {"carton_code": "API1-0001", "created": True})
+		self.assertEqual(result, {"carton_code": "API1-0001", "created": True, "label_status": "Pending"})
 		carton = frappe.get_doc("Carton", "API1-0001")
 		self.assertEqual(carton.station, "API1")
 		self.assertEqual(len(carton.packs), 2)
@@ -186,7 +199,7 @@ class TestStationApi(IntegrationTestCase):
 	def test_receive_carton_is_idempotent(self):
 		self.assertTrue(receive_carton(self.payload())["created"])
 		second = receive_carton(self.payload())
-		self.assertEqual(second, {"carton_code": "API1-0001", "created": False})
+		self.assertEqual(second, {"carton_code": "API1-0001", "created": False, "label_status": "Pending"})
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
 	def test_station_cannot_post_for_another_station(self):
@@ -273,7 +286,16 @@ class TestStationApi(IntegrationTestCase):
 		result = lookup_carton("API1-0001")
 		self.assertEqual(
 			set(result),
-			{"carton_code", "item_name", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"},
+			{
+				"carton_code",
+				"item_name",
+				"pack_count",
+				"qty",
+				"total_weight_grams",
+				"closed_at",
+				"is_partial",
+				"status",
+			},
 		)
 		self.assertEqual(result["total_weight_grams"], 1002)
 		self.assertEqual(result["qty"], 200)
@@ -300,7 +322,9 @@ class TestStationApi(IntegrationTestCase):
 		return utc.astimezone(ZoneInfo(get_system_timezone())).replace(tzinfo=None)
 
 	def test_utc_offset_timestamp_is_stored_in_system_timezone(self):
-		self.assertEqual(self.stored_closed_at("2026-12-08T10:30:00.000000+00:00"), self.expected_system_time())
+		self.assertEqual(
+			self.stored_closed_at("2026-12-08T10:30:00.000000+00:00"), self.expected_system_time()
+		)
 
 	def test_zulu_timestamp_is_stored_in_system_timezone(self):
 		self.assertEqual(self.stored_closed_at("2026-12-08T10:30:00Z"), self.expected_system_time())
@@ -345,7 +369,7 @@ class TestStationApi(IntegrationTestCase):
 		receive_carton(self.payload())
 		with patch("ob_packstation.api.carton_exists", return_value=False):
 			result = receive_carton(self.payload())
-		self.assertEqual(result, {"carton_code": "API1-0001", "created": False})
+		self.assertEqual(result, {"carton_code": "API1-0001", "created": False, "label_status": "Pending"})
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
 	def test_code_owned_by_another_station_is_rejected_and_unchanged(self):
@@ -448,3 +472,223 @@ class TestStationApi(IntegrationTestCase):
 		note = frappe.db.get_value("Carton", "API1-0001", "review_note")
 		self.assertIn("50", note)
 		self.assertIn("100", note)
+
+	# --- I2: contact never bumps modified -------------------------------------------------------
+
+	def test_station_contact_does_not_change_modified(self):
+		before = frappe.db.get_value("Pack Station", "API1", ["modified", "modified_by"], as_dict=True)
+		get_station_config()
+		get_station_operators()
+		receive_carton(self.payload())
+		update_reprint("API1-0001", 1)
+		update_label("API1-0001", "Printed", "2026-12-08T10:31:00+00:00")
+		after = frappe.db.get_value(
+			"Pack Station", "API1", ["modified", "modified_by", "last_seen"], as_dict=True
+		)
+		self.assertEqual((after.modified, after.modified_by), (before.modified, before.modified_by))
+		self.assertTrue(after.last_seen)
+
+	def test_desk_save_of_a_station_works_after_a_config_pull(self):
+		frappe.set_user("Administrator")
+		station = frappe.get_doc("Pack Station", "API1")
+		frappe.set_user(self.user)
+		get_station_config()
+		frappe.set_user("Administrator")
+		station.tolerance_grams = 12
+		station.save()
+		self.assertEqual(frappe.db.get_value("Pack Station", "API1", "tolerance_grams"), 12)
+
+	# --- I3: label outcome -------------------------------------------------------------------
+
+	def label_row(self, code="API1-0001"):
+		return frappe.db.get_value(
+			"Carton",
+			code,
+			["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason", "review_note"],
+			as_dict=True,
+		)
+
+	def make_supervisor(self, operator_id="SUP-LBL"):
+		frappe.set_user("Administrator")
+		frappe.get_doc(
+			{
+				"doctype": "Pack Operator",
+				"operator_id": operator_id,
+				"full_name": "Sup Label",
+				"role": "Supervisor",
+			}
+		).insert(ignore_permissions=True)
+		frappe.set_user(self.user)
+		return operator_id
+
+	def test_new_carton_label_is_pending(self):
+		receive_carton(self.payload())
+		self.assertEqual(self.label_row().label_status, "Pending")
+
+	def test_update_label_records_printed_time_in_system_timezone(self):
+		receive_carton(self.payload())
+		result = update_label("API1-0001", "Printed", "2026-12-08T10:30:00+00:00")
+		self.assertEqual(result["label_status"], "Printed")
+		row = self.label_row()
+		self.assertEqual((row.label_status, row.label_printed_at), ("Printed", self.expected_system_time()))
+		self.assertTrue(frappe.local.flags.commit)
+
+	def test_update_label_records_a_supervisor_skip_with_reason(self):
+		supervisor = self.make_supervisor()
+		receive_carton(self.payload())
+		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00+00:00", supervisor, "Label done by hand")
+		row = self.label_row()
+		self.assertEqual(
+			(row.label_status, row.label_skipped_by, row.label_skip_reason),
+			("Skipped", supervisor, "Label done by hand"),
+		)
+
+	def test_skip_by_an_unknown_operator_is_kept_and_noted(self):
+		receive_carton(self.payload(weights=(500,) * 12))
+		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", "GHOST-9", "Label done by hand")
+		row = self.label_row()
+		self.assertEqual(row.label_status, "Skipped")
+		self.assertFalse(row.label_skipped_by)
+		self.assertIn("GHOST-9", row.review_note)
+
+	def test_repeating_the_same_label_update_changes_nothing(self):
+		receive_carton(self.payload(weights=(500,) * 12))
+		update_label("API1-0001", "Printed", "2026-12-08T10:30:00Z")
+		modified = frappe.db.get_value("Carton", "API1-0001", "modified")
+		self.assertEqual(
+			update_label("API1-0001", "Printed", "2026-12-08T10:30:00+00:00")["label_status"], "Printed"
+		)
+		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "modified"), modified)
+		self.assertFalse(self.label_row().review_note)
+
+	def test_contradictory_label_update_is_refused_and_noted(self):
+		receive_carton(self.payload(weights=(500,) * 12))
+		update_label("API1-0001", "Printed", "2026-12-08T10:30:00Z")
+		with self.assertRaises(frappe.ValidationError):
+			update_label("API1-0001", "Skipped", "2026-12-08T10:40:00Z", None, "Label done by hand")
+		row = self.label_row()
+		self.assertEqual((row.label_status, row.label_printed_at), ("Printed", self.expected_system_time()))
+		self.assertIn("Skipped", row.review_note)
+
+	def test_update_label_of_another_stations_carton_is_forbidden(self):
+		receive_carton(self.payload())
+		frappe.set_user(self.other_station.api_user)
+		with self.assertRaises(frappe.PermissionError):
+			update_label("API1-0001", "Printed", "2026-12-08T10:30:00Z")
+		frappe.set_user(self.user)
+		self.assertEqual(self.label_row().label_status, "Pending")
+
+	def test_update_label_validates_input(self):
+		receive_carton(self.payload())
+		for args in (
+			("Pending", "2026-12-08T10:30:00Z"),
+			("Lost", "2026-12-08T10:30:00Z"),
+			("Printed", None),
+			("Printed", "not-a-date"),
+			("Skipped", "2026-12-08T10:30:00Z", None, ""),
+			("Skipped", "2026-12-08T10:30:00Z", 5, "Label done by hand"),
+		):
+			with self.assertRaises(frappe.ValidationError, msg=str(args)):
+				update_label("API1-0001", *args)
+		with self.assertRaises(frappe.ValidationError):
+			update_label("NOPE-0000", "Printed", "2026-12-08T10:30:00Z")
+		self.assertEqual(self.label_row().label_status, "Pending")
+
+	def test_receive_carton_accepts_a_label_already_printed(self):
+		payload = self.payload()
+		payload.update(label_status="Printed", label_printed_at="2026-12-08T10:30:00Z")
+		result = receive_carton(payload)
+		self.assertEqual(result["label_status"], "Printed")
+		self.assertEqual(self.label_row().label_printed_at, self.expected_system_time())
+
+	def test_receive_carton_accepts_a_label_already_skipped(self):
+		supervisor = self.make_supervisor()
+		payload = self.payload()
+		payload.update(
+			label_status="Skipped",
+			label_printed_at="2026-12-08T10:30:00Z",
+			label_skipped_by=supervisor,
+			label_skip_reason="Label done by hand",
+		)
+		receive_carton(payload)
+		row = self.label_row()
+		self.assertEqual((row.label_status, row.label_skipped_by), ("Skipped", supervisor))
+
+	def test_receive_carton_with_a_bad_label_status_is_refused(self):
+		payload = self.payload()
+		payload.update(label_status="Burnt", label_printed_at="2026-12-08T10:30:00Z")
+		self.assert_rejected_and_not_stored(payload)
+
+	def test_repeat_receive_with_a_label_records_the_label(self):
+		receive_carton(self.payload())
+		payload = self.payload()
+		payload.update(label_status="Printed", label_printed_at="2026-12-08T10:30:00Z")
+		result = receive_carton(payload)
+		self.assertEqual(result, {"carton_code": "API1-0001", "created": False, "label_status": "Printed"})
+		self.assertEqual(self.label_row().label_status, "Printed")
+
+	def test_repeat_receive_with_a_contradicting_label_is_noted_not_refused(self):
+		receive_carton(self.payload())
+		update_label("API1-0001", "Printed", "2026-12-08T10:30:00Z")
+		payload = self.payload()
+		payload.update(label_status="Skipped", label_printed_at="2026-12-08T10:40:00Z", label_skip_reason="x")
+		self.assertEqual(receive_carton(payload)["label_status"], "Printed")
+		self.assertIn("Skipped", self.label_row().review_note)
+
+	def test_lookup_does_not_expose_who_skipped_or_why(self):
+		payload = self.payload()
+		payload.update(
+			label_status="Skipped",
+			label_printed_at="2026-12-08T10:30:00Z",
+			label_skip_reason="Label done by hand",
+		)
+		receive_carton(payload)
+		frappe.set_user("Guest")
+		result = lookup_carton("API1-0001")
+		self.assertEqual(
+			set(result),
+			{
+				"carton_code",
+				"item_name",
+				"pack_count",
+				"qty",
+				"total_weight_grams",
+				"closed_at",
+				"is_partial",
+				"status",
+			},
+		)
+
+	# --- T16 M4: review notes against the carton's own snapshot --------------------------------
+
+	def test_full_carton_is_checked_against_its_own_packs_per_carton_snapshot(self):
+		payload = self.payload(weights=(500,) * 10)
+		payload["packs_per_carton"] = 10
+		receive_carton(payload)
+		row = frappe.db.get_value("Carton", "API1-0001", ["review_note", "packs_per_carton"], as_dict=True)
+		self.assertFalse(row.review_note)
+		self.assertEqual(row.packs_per_carton, 10)
+
+	def test_partial_carton_short_of_its_snapshot_has_no_note(self):
+		payload = self.payload(weights=(500,) * 3)
+		payload.update(packs_per_carton=10, is_partial=1)
+		receive_carton(payload)
+		self.assertFalse(frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_carton_not_matching_its_own_snapshot_is_noted(self):
+		payload = self.payload(weights=(500,) * 3)
+		payload["packs_per_carton"] = 10
+		receive_carton(payload)
+		self.assertIn("10", frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_items_per_pack_snapshot_differing_from_the_current_row_is_not_noted(self):
+		payload = self.payload(weights=(500,) * 12)
+		payload.update(packs_per_carton=12, items_per_pack=50, qty=600)
+		receive_carton(payload)
+		self.assertFalse(frappe.db.get_value("Carton", "API1-0001", "review_note"))
+
+	def test_bad_packs_per_carton_snapshot_is_refused(self):
+		for value in (0, -1, 2.5, "12", True):
+			payload = self.payload()
+			payload["packs_per_carton"] = value
+			self.assert_rejected_and_not_stored(payload)

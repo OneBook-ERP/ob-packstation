@@ -8,6 +8,7 @@ IMMUTABLE_FIELDS = [
 	"station",
 	"item",
 	"pack_count",
+	"packs_per_carton",
 	"items_per_pack",
 	"qty",
 	"total_weight_grams",
@@ -20,6 +21,8 @@ IMMUTABLE_FIELDS = [
 	"closed_by",
 ]
 IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
+# Set once, when the station reports the label printed or skipped; fixed from then on.
+LABEL_FIELDS = ["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason"]
 
 
 class Carton(Document):
@@ -34,9 +37,15 @@ class Carton(Document):
 	def validate_totals(self):
 		expected_total = sum(pack.weight_grams or 0 for pack in self.packs)
 		if self.total_weight_grams != expected_total:
-			frappe.throw(_("Total weight {0} g does not match packs total {1} g").format(self.total_weight_grams, expected_total))
+			frappe.throw(
+				_("Total weight {0} g does not match packs total {1} g").format(
+					self.total_weight_grams, expected_total
+				)
+			)
 		if self.pack_count != len(self.packs):
-			frappe.throw(_("Pack count {0} does not match {1} pack rows").format(self.pack_count, len(self.packs)))
+			frappe.throw(
+				_("Pack count {0} does not match {1} pack rows").format(self.pack_count, len(self.packs))
+			)
 
 	def validate_quantity(self):
 		"""Quantity is packs times items per pack; a new carton without one gets it computed."""
@@ -62,9 +71,19 @@ class Carton(Document):
 		before = self.get_doc_before_save()
 		if before is None or frappe.flags.in_install or frappe.flags.in_patch or frappe.flags.in_migrate:
 			return
-		changed = [field for field in IMMUTABLE_FIELDS if self.normalize(self, field) != self.normalize(before, field)]
+		changed = [
+			field
+			for field in IMMUTABLE_FIELDS
+			if self.normalize(self, field) != self.normalize(before, field)
+		]
 		if self.pack_rows(self) != self.pack_rows(before):
 			changed.append("packs")
+		if (before.label_status or "Pending") != "Pending":
+			changed += [
+				field
+				for field in LABEL_FIELDS
+				if self.normalize(self, field) != self.normalize(before, field)
+			]
 		if changed:
 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
 
