@@ -173,14 +173,36 @@ def station_items(station: frappe._dict) -> list[dict]:
 	return listed
 
 
+# Telemetry a station may send with its config pull, shown on the Pack Station (read-only).
+# Device states are the words of the station's Devices screen.
+DEVICE_STATES = ("connected", "searching", "not_found", "error", "simulated")
+VERSION_LIMIT = 64
+SYNC_PENDING_LIMIT = 1_000_000_000
+
+
 @frappe.whitelist()
-def get_station_config() -> dict:
+def get_station_config(
+	sync_pending=None, scale_state=None, printer_state=None, software_version=None
+) -> dict:
 	"""Configuration of the calling user's pack station.
 
 	The top-level item keys describe the default item, as before the station could switch items;
-	items lists every item the operator may pick (the default first)."""
+	items lists every item the operator may pick (the default first).
+
+	A newer station also reports its sync backlog, device states and software version; each is
+	optional (an older station sends none), and a value that is not valid is left out, never an
+	error: the config is what the station needs. The arguments carry no type hints on purpose,
+	so Frappe's type check cannot refuse the pull over a bad value."""
 	station = get_calling_station()
-	touch_station(station)
+	telemetry = read_telemetry(
+		{
+			"sync_pending": sync_pending,
+			"scale_state": scale_state,
+			"printer_state": printer_state,
+			"software_version": software_version,
+		}
+	)
+	touch_station(station, changed_telemetry(station, telemetry))
 	return {
 		"station_code": station.station_code,
 		**item_config(station),
@@ -218,13 +240,68 @@ def receive_carton(carton) -> dict:
 	}
 
 
-def touch_station(station: frappe._dict):
-	"""Record contact; the flag makes Frappe commit even for a GET request.
+def touch_station(station: frappe._dict, values: dict | None = None):
+	"""Record contact (and any changed telemetry, in the same update); the flag makes Frappe
+	commit even for a GET request.
 
 	modified is left alone: a station calls every few seconds, and a bumped timestamp would stop
 	anyone saving the Pack Station form in Desk (and hide who last changed it)."""
-	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime(), update_modified=False)
+	frappe.db.set_value(
+		"Pack Station",
+		station.name,
+		{"last_seen": now_datetime(), **(values or {})},
+		update_modified=False,
+	)
 	frappe.flags.commit = True
+
+
+def read_telemetry(values: dict) -> dict:
+	"""The valid telemetry values sent; an absent or invalid value is left out."""
+	readers = {
+		"sync_pending": read_sync_pending,
+		"scale_state": read_device_state,
+		"printer_state": read_device_state,
+		"software_version": read_version,
+	}
+	telemetry = {}
+	for field, value in values.items():
+		if value is None:
+			continue
+		value = readers[field](value)
+		if value is not None:
+			telemetry[field] = value
+	return telemetry
+
+
+def read_sync_pending(value) -> int | None:
+	"""A whole count of cartons from 0 up; sent as text by a GET."""
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, str) and value.strip().isdigit():
+		value = int(value.strip())
+	if isinstance(value, int) and 0 <= value <= SYNC_PENDING_LIMIT:
+		return value
+	return None
+
+
+def read_device_state(value) -> str | None:
+	return value if isinstance(value, str) and value in DEVICE_STATES else None
+
+
+def read_version(value) -> str | None:
+	"""Printable text, cut to its cap; blank or anything else is left out."""
+	if not isinstance(value, str):
+		return None
+	value = value.strip()[:VERSION_LIMIT]
+	return value if value and value.isprintable() else None
+
+
+def changed_telemetry(station: frappe._dict, telemetry: dict) -> dict:
+	"""The telemetry values that differ from the stored ones (nothing to read when none sent)."""
+	if not telemetry:
+		return {}
+	stored = frappe.db.get_value("Pack Station", station.name, list(telemetry), as_dict=True)
+	return {field: value for field, value in telemetry.items() if stored.get(field) != value}
 
 
 def validate_owner(code, station: frappe._dict):

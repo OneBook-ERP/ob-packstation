@@ -694,3 +694,127 @@ class TestStationApi(IntegrationTestCase):
 			payload = self.payload()
 			payload["packs_per_carton"] = value
 			self.assert_rejected_and_not_stored(payload)
+
+	# --- Task 5: station telemetry on the config pull ----------------------------------------
+
+	TELEMETRY = ("sync_pending", "scale_state", "printer_state", "software_version")
+
+	def telemetry(self):
+		return frappe.db.get_value("Pack Station", "API1", self.TELEMETRY, as_dict=True)
+
+	def test_config_pull_stores_the_station_telemetry(self):
+		# A GET sends every value as text; the count is stored as a number.
+		reply = get_station_config(
+			sync_pending="3", scale_state="connected", printer_state="not_found", software_version="0.1.0"
+		)
+		self.assertEqual(reply["station_code"], "API1")
+		self.assertEqual(
+			self.telemetry(),
+			{
+				"sync_pending": 3,
+				"scale_state": "connected",
+				"printer_state": "not_found",
+				"software_version": "0.1.0",
+			},
+		)
+
+	def test_an_old_station_without_telemetry_keeps_the_stored_values(self):
+		get_station_config(
+			sync_pending=2, scale_state="error", printer_state="simulated", software_version="1.0"
+		)
+		reply = get_station_config()
+		self.assertEqual(reply["station_code"], "API1")
+		self.assertEqual(
+			self.telemetry(),
+			{
+				"sync_pending": 2,
+				"scale_state": "error",
+				"printer_state": "simulated",
+				"software_version": "1.0",
+			},
+		)
+
+	def test_a_long_version_is_cut_to_its_cap(self):
+		get_station_config(software_version="1." + "9" * 500)
+		self.assertEqual(self.telemetry().software_version, "1." + "9" * 62)
+
+	def test_bad_telemetry_values_are_dropped_and_the_config_still_returns(self):
+		get_station_config(
+			sync_pending=4, scale_state="connected", printer_state="connected", software_version="1.0"
+		)
+		bad = [
+			{"sync_pending": "many"},
+			{"sync_pending": -1},
+			{"sync_pending": True},
+			{"sync_pending": 10**12},
+			{"sync_pending": "2.5"},
+			{"scale_state": "<script>alert(1)</script>"},
+			{"scale_state": "connected" * 100},
+			{"printer_state": ["connected"]},
+			{"printer_state": ""},
+			{"software_version": "1.0\n<b>x</b>\x00"},
+			{"software_version": {"v": 1}},
+			{"software_version": "   "},
+		]
+		for values in bad:
+			with self.subTest(values=values):
+				reply = get_station_config(**values)
+				self.assertEqual(reply["station_code"], "API1")
+				self.assertEqual(
+					self.telemetry(),
+					{
+						"sync_pending": 4,
+						"scale_state": "connected",
+						"printer_state": "connected",
+						"software_version": "1.0",
+					},
+				)
+
+	def test_telemetry_does_not_change_modified(self):
+		before = frappe.db.get_value("Pack Station", "API1", ["modified", "modified_by"], as_dict=True)
+		get_station_config(
+			sync_pending=7, scale_state="searching", printer_state="error", software_version="2.0"
+		)
+		after = frappe.db.get_value("Pack Station", "API1", ["modified", "modified_by"], as_dict=True)
+		self.assertEqual(after, before)
+		self.assertEqual(self.telemetry().sync_pending, 7)
+
+	def test_unchanged_telemetry_writes_only_last_seen(self):
+		values = {
+			"sync_pending": 1,
+			"scale_state": "connected",
+			"printer_state": "connected",
+			"software_version": "1",
+		}
+		get_station_config(**values)
+		with patch("ob_packstation.api.frappe.db.set_value", wraps=frappe.db.set_value) as set_value:
+			get_station_config(**values)
+		self.assertEqual(set_value.call_count, 1)
+		written = set_value.call_args.args[2]
+		self.assertEqual(list(written), ["last_seen"])
+
+	def test_changed_telemetry_is_written_with_last_seen_in_one_update(self):
+		get_station_config(sync_pending=1, scale_state="connected")
+		with patch("ob_packstation.api.frappe.db.set_value", wraps=frappe.db.set_value) as set_value:
+			get_station_config(sync_pending=0, scale_state="connected")
+		self.assertEqual(set_value.call_count, 1)
+		self.assertEqual(set(set_value.call_args.args[2]), {"last_seen", "sync_pending"})
+		self.assertEqual(set_value.call_args.kwargs, {"update_modified": False})
+
+	def test_the_request_path_passes_telemetry_and_ignores_unknown_fields(self):
+		# frappe.call is how the request handler calls a whitelisted method with the form values:
+		# fields this app does not know (from a newer station) are left out, never an error.
+		reply = frappe.call(
+			"ob_packstation.api.get_station_config",
+			sync_pending="5",
+			scale_state="connected",
+			battery_state="low",
+		)
+		self.assertEqual(reply["station_code"], "API1")
+		self.assertEqual(self.telemetry().sync_pending, 5)
+
+	def test_telemetry_fields_are_read_only_on_the_station_form(self):
+		meta = frappe.get_meta("Pack Station")
+		for fieldname in self.TELEMETRY:
+			with self.subTest(fieldname=fieldname):
+				self.assertTrue(meta.get_field(fieldname).read_only)
