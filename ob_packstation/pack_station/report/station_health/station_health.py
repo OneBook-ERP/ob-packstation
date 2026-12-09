@@ -1,11 +1,14 @@
-"""Station Health: when each station last called the server, and what it reported then."""
+"""Station Health: when each station last called the server, and what it reported then.
+
+Online means enabled and seen in the last ONLINE_MINUTES minutes, as on the Stations Online card."""
 
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Count
 from frappe.utils import add_days, get_datetime, getdate, now_datetime
 
-from ob_packstation.reports import ROW_LIMIT, online_since
+from ob_packstation import reports
+from ob_packstation.reports import escape_text, online_since
 
 FIELDS = [
 	"name as station",
@@ -22,20 +25,24 @@ FIELDS = [
 def execute(filters=None):
 	"""One row per station. The report's roles gate it: Pack Station Users may run it although they
 	cannot open Pack Station records, so stations are read without the doctype permission."""
-	stations = frappe.qb.get_query("Pack Station", fields=FIELDS, order_by="name asc", limit=ROW_LIMIT).run(
-		as_dict=True
-	)
+	stations = frappe.qb.get_query(
+		"Pack Station", fields=FIELDS, order_by="name asc", limit=reports.ROW_LIMIT + 1
+	).run(as_dict=True)
 	if not stations:
 		return columns(), []
+	message = None
+	if len(stations) > reports.ROW_LIMIT:
+		stations = stations[: reports.ROW_LIMIT]
+		message = _("Showing the first {0} stations").format(reports.ROW_LIMIT)
 	now = now_datetime()
 	since = online_since()
 	today = cartons_today()
 	for row in stations:
 		seen = get_datetime(row.last_seen) if row.last_seen else None
 		row.minutes_since_seen = round((now - seen).total_seconds() / 60, 1) if seen else None
-		row.online = int(bool(seen and seen >= since))
+		row.online = int(bool(row.enabled and seen and seen >= since))
 		row.cartons_today = today.get(row.station, 0)
-	return columns(), stations
+	return columns(), escape_text(stations, columns()), message
 
 
 def cartons_today() -> dict:

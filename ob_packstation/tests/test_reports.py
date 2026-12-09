@@ -12,6 +12,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, add_to_date, getdate, now_datetime
 
 from ob_packstation import reports
+from ob_packstation.stock_posting import cancel_posting, repost_carton
 from ob_packstation.tests.site_settings import use_default_settings
 
 REPORTS = ("Carton Register", "Station Health", "Posting Exceptions", "Label Exceptions")
@@ -530,3 +531,194 @@ class TestPackStationReports(IntegrationTestCase):
 			{"value": self.operator, "label": f"{self.operator}: Name {self.operator}"}, options["operators"]
 		)
 		self.assertEqual(json.loads(json.dumps(options)), options)
+
+	# -- fix round 1 --------------------------------------------------------------
+
+	def test_waiting_card_says_it_counts_drafts(self):
+		self.assertEqual(
+			frappe.db.get_value("Number Card", "Cartons Waiting to Post", "label"),
+			"Cartons Waiting to Post (incl. drafts)",
+		)
+
+	def test_group_by_charts_describe_their_31_day_window(self):
+		for name in ("Cartons per Station", "Pieces per Item"):
+			message = frappe.db.get_value("Dashboard Chart", name, "empty_state_message")
+			self.assertIn("31 days", message, name)
+
+	def test_label_exceptions_default_to_the_cards_31_days(self):
+		inside = self.make_carton(
+			self.at(add_days(self.today, -30)), label_status="Skipped", label_skip_reason="Jam"
+		)
+		outside = self.make_carton(
+			self.at(add_days(self.today, -31)), label_status="Skipped", label_skip_reason="Jam"
+		)
+		rows, _columns, _message = self.run_report("Label Exceptions", station=self.station)
+		self.assertIn(inside, self.names(rows))
+		self.assertNotIn(outside, self.names(rows))
+
+	def test_a_bad_date_gives_a_friendly_message(self):
+		for name in ("Carton Register", "Label Exceptions", "Posting Exceptions"):
+			for bad in ("0000-00-00", "not-a-date", "2026-13-45"):
+				with self.subTest(report=name, date=bad):
+					with self.assertRaisesRegex(frappe.ValidationError, "is not a valid date"):
+						self.run_report(name, from_date=bad, to_date=self.today)
+					with self.assertRaisesRegex(frappe.ValidationError, "is not a valid date"):
+						self.run_report(name, from_date=self.today, to_date=bad)
+
+	def test_a_disabled_station_is_never_online(self):
+		before = reports.stations_online()["value"]
+		frappe.db.set_value(
+			"Pack Station",
+			self.station,
+			{"last_seen": add_to_date(now_datetime(), minutes=-1), "enabled": 0},
+		)
+		rows, _columns, _message = self.run_report("Station Health")
+		self.assertEqual({row["station"]: row for row in rows}[self.station]["online"], 0)
+		self.assertEqual(reports.stations_online()["value"], before)
+
+	def test_station_health_says_when_it_stops_at_the_row_limit(self):
+		with patch.object(reports, "ROW_LIMIT", 1):
+			rows, _columns, message = self.run_report("Station Health")
+		self.assertEqual(len(rows), 1)
+		self.assertIn("first 1", message)
+
+	# -- markup in report cells ------------------------------------------------
+
+	XSS = '<img src=x onerror="alert(1)">'
+
+	def assert_text_cells_escaped(self, name, rows, columns):
+		text = {c["fieldname"] for c in columns if c.get("fieldtype") in ("Data", "Small Text", "Text")}
+		self.assertTrue(rows, name)
+		for row in rows:
+			for field in text:
+				value = row.get(field)
+				if isinstance(value, str):
+					self.assertNotIn("<", value, f"{name}.{field}")
+					self.assertNotIn('"', value, f"{name}.{field}")
+
+	def test_station_written_text_is_escaped_in_every_report(self):
+		carton = self.make_carton(
+			stock_status="Failed", label_status="Skipped", label_skip_reason="Jam", stock_error="x"
+		)
+		frappe.db.set_value(
+			"Carton",
+			carton,
+			{
+				"operator": self.XSS,
+				"label_skipped_by": self.XSS,
+				"label_skip_reason": self.XSS,
+				"stock_error": self.XSS,
+			},
+			update_modified=False,
+		)
+		frappe.db.set_value(
+			"Pack Station",
+			self.station,
+			{"scale_state": self.XSS, "printer_state": self.XSS, "software_version": self.XSS},
+		)
+		for name in REPORTS:
+			rows, columns, _message = self.run_report(name)
+			rows = [row for row in rows if row.get("carton") == carton or row.get("station") == self.station]
+			self.assert_text_cells_escaped(name, rows, columns)
+		rows, _columns, _message = self.run_report("Label Exceptions", station=self.station)
+		self.assertEqual(rows[0]["label_skip_reason"], frappe.utils.escape_html(self.XSS))
+
+	def test_names_cannot_carry_markup(self):
+		with self.assertRaises(frappe.NameError):
+			self.make_station(self.XSS, self.items[0])
+		with self.assertRaises(frappe.NameError):
+			self.make_operator(self.XSS)
+		with self.assertRaises(frappe.NameError):
+			frappe.get_doc(
+				{
+					"doctype": "Carton",
+					"carton_code": self.XSS,
+					"station": self.station,
+					"item": self.items[0],
+					"status": "Closed",
+					"target_weight_grams": 500,
+					"tolerance_grams": 10,
+					"packs_per_carton": 2,
+					"items_per_pack": 12,
+					"pack_count": 1,
+					"total_weight_grams": 500,
+					"packs": [{"sequence": 1, "weight_grams": 500}],
+					"closed_at": now_datetime(),
+				}
+			).insert()
+
+	# -- cancel posting ----------------------------------------------------------
+
+	def as_manager(self):
+		frappe.set_user(self.make_user("psr-manager@example.com", "Pack Station Manager"))
+
+	def test_cancel_posting_is_a_manager_post_action(self):
+		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[cancel_posting], ["POST"])
+		carton = self.make_carton(stock_status="Failed")
+		frappe.set_user(self.make_user("psr-reader@example.com", "Pack Station User"))
+		with self.assertRaises(frappe.PermissionError):
+			cancel_posting(carton, "No longer needed")
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Failed")
+
+	def test_cancel_posting_of_failed_held_and_pending_cartons(self):
+		before = {name: self.card(name) for name in ("Failed Postings", "Held No Work Order")}
+		cartons = {
+			status: self.make_carton(stock_status=status, stock_error="Item has no valuation rate")
+			for status in ("Failed", "Held", "Pending")
+		}
+		self.as_manager()
+		for status, carton in cartons.items():
+			with self.subTest(status=status):
+				self.assertEqual(cancel_posting(carton, " Sample carton, not stock "), "Cancelled")
+				self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Cancelled")
+				comment = frappe.get_all(
+					"Comment",
+					filters={"reference_doctype": "Carton", "reference_name": carton},
+					pluck="content",
+				)
+				self.assertTrue(
+					any(
+						"Sample carton, not stock" in text and "psr-manager@example.com" in text
+						for text in comment
+					),
+					comment,
+				)
+		frappe.set_user("Administrator")
+		rows, _columns, _message = self.run_report("Posting Exceptions", station=self.station)
+		self.assertEqual(rows, [])
+		self.assertEqual({name: self.card(name) for name in before}, before)
+
+	def test_cancel_posting_refuses_other_statuses_entries_and_a_blank_reason(self):
+		others = {
+			status: self.make_carton(stock_status=status)
+			for status in ("Posted", "Draft", "Not Applicable", "Cancelled")
+		}
+		linked = self.make_carton(stock_status="Failed", stock_entry="MAT-STE-PSR-0001")
+		failed = self.make_carton(stock_status="Failed")
+		self.as_manager()
+		for status, carton in others.items():
+			with self.subTest(status=status), self.assertRaises(frappe.ValidationError):
+				cancel_posting(carton, "Why")
+			self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), status)
+		with self.assertRaisesRegex(frappe.ValidationError, "MAT-STE-PSR-0001"):
+			cancel_posting(linked, "Why")
+		self.assertEqual(frappe.db.get_value("Carton", linked, "stock_status"), "Failed")
+		for reason in ("", "   ", None):
+			with self.subTest(reason=reason), self.assertRaises(frappe.ValidationError):
+				cancel_posting(failed, reason)
+		self.assertEqual(frappe.db.get_value("Carton", failed, "stock_status"), "Failed")
+		with self.assertRaises(frappe.DoesNotExistError):
+			cancel_posting("PSR-NOPE", "Why")
+
+	def test_a_cancelled_posting_can_be_reposted(self):
+		carton = self.make_carton(stock_status="Held")
+		self.as_manager()
+		cancel_posting(carton, "Wrong item")
+		with (
+			patch("ob_packstation.stock_posting.posting_enabled", return_value=True),
+			patch("ob_packstation.stock_posting.post_carton", return_value="Pending") as post,
+		):
+			self.assertEqual(repost_carton(carton), "Pending")
+		post.assert_called_once_with(carton)
+		self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Pending")

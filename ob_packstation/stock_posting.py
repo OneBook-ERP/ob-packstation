@@ -866,12 +866,58 @@ def repost(code: str) -> str:
 	return post_carton(code)
 
 
+CANCELLABLE = (FAILED, HELD, PENDING)
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_posting(carton: str, reason: str | None = None) -> str:
+	"""Give up posting a Failed, Held or Pending carton (Pack Station Manager); it becomes Cancelled.
+
+	Never touches a Stock Entry: a carton with one is refused (cancel the entry in ERPNext instead).
+	Repost can bring the carton back later."""
+	frappe.only_for(("Pack Station Manager", "System Manager"))
+	reason = " ".join((reason or "").split())
+	if not reason:
+		frappe.throw(_("Give a reason for cancelling the posting"))
+	with explain_retry(RETRY_MESSAGES["cancel"]):
+		return cancel(carton, reason)
+
+
+def cancel(code: str, reason: str) -> str:
+	state, carton = lock_carton(code)
+	if not state:
+		raise frappe.DoesNotExistError(_("Carton {0} not found").format(code))
+	if state.stock_entry:
+		frappe.throw(
+			_("Carton {0} has Stock Entry {1}; cancel that entry in ERPNext instead").format(
+				code, state.stock_entry
+			)
+		)
+	if state.stock_status not in CANCELLABLE:
+		frappe.throw(
+			_("Only a Failed, Held or Pending carton's posting can be cancelled; carton {0} is {1}").format(
+				code, state.stock_status
+			)
+		)
+	note = _("Posting cancelled by {0} (was {1}): {2}").format(
+		frappe.session.user, state.stock_status, reason
+	)
+	stored = record(code, {"stock_status": CANCELLED, "stock_error": note[:ERROR_LENGTH]})
+	carton.add_comment("Info", frappe.utils.escape_html(note))
+	return stored
+
+
 # What a web action says when it meets a retryable error: the changed row, else a lock conflict.
 RETRY_MESSAGES = {
 	"post": {
 		StaleWorkOrder: _lt("The Work Order changed while posting - post it again"),
 		StaleCarton: _lt("The carton changed while posting - post it again"),
 		None: _lt("Another posting was busy with this carton or its Work Order - post it again"),
+	},
+	"cancel": {
+		StaleWorkOrder: _lt("The Work Order changed - cancel the posting again"),
+		StaleCarton: _lt("The carton changed while cancelling - cancel it again"),
+		None: _lt("Another posting was busy with this carton - cancel it again"),
 	},
 	"pin": {
 		StaleWorkOrder: _lt("The Work Order changed while pinning - pin it again"),

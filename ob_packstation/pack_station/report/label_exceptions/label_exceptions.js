@@ -5,7 +5,7 @@ frappe.query_reports["Label Exceptions"] = {
 			fieldname: "from_date",
 			label: __("From Date"),
 			fieldtype: "Date",
-			default: frappe.datetime.add_days(frappe.datetime.get_today(), -29),
+			default: frappe.datetime.add_days(frappe.datetime.get_today(), -30),
 			reqd: 1,
 		},
 		{

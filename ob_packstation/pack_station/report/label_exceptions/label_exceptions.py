@@ -3,9 +3,17 @@
 import frappe
 from frappe import _
 
-from ob_packstation.reports import cartons, day_range, equal_conditions, operator_names, range_conditions
+from ob_packstation.reports import (
+	cartons,
+	day_range,
+	equal_conditions,
+	escape_text,
+	operator_names,
+	range_conditions,
+)
 
-DEFAULT_DAYS = 30
+# Today and the 30 days before: the same window as the Labels Skipped card (Frappe's "last 30 days").
+DEFAULT_DAYS = 31
 FIELDS = [
 	"name as carton",
 	"closed_at",
@@ -26,7 +34,7 @@ def execute(filters=None):
 	names = operator_names(row.label_skipped_by for row in rows)
 	for row in rows:
 		row.skipped_by_name = names.get(row.label_skipped_by)
-	return columns(), rows, message
+	return columns(), escape_text(rows, columns()), message
 
 
 def columns():

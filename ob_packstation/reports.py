@@ -9,7 +9,7 @@ import datetime
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, get_datetime, getdate, now_datetime, nowdate
+from frappe.utils import add_days, escape_html, get_datetime, getdate, now_datetime, nowdate
 
 REPORT_ROLES = ("Pack Station Manager", "Pack Station User", "System Manager")
 MAX_DAYS = 366
@@ -18,17 +18,40 @@ ONLINE_MINUTES = 5
 STOCK_STATUSES = ("Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled")
 EXCEPTION_STATUSES = ("Failed", "Held")
 LABEL_STATUSES = ("Pending", "Printed", "Skipped")
+TEXT_FIELDTYPES = ("Data", "Small Text", "Text")
 
 
 def day_range(filters, default_days: int) -> tuple[datetime.datetime, datetime.datetime]:
 	"""[start, end) covering the whole From and To days; defaults to the last `default_days` days."""
-	to_date = getdate(filters.get("to_date") or nowdate())
-	from_date = getdate(filters.get("from_date") or add_days(to_date, 1 - default_days))
+	to_date = parse_date(filters.get("to_date") or nowdate(), _("To Date"))
+	from_date = parse_date(filters.get("from_date") or add_days(to_date, 1 - default_days), _("From Date"))
 	if from_date > to_date:
 		frappe.throw(_("From Date must be on or before To Date"))
 	if (to_date - from_date).days + 1 > MAX_DAYS:
 		frappe.throw(_("Choose a date range of at most {0} days").format(MAX_DAYS))
 	return get_datetime(from_date), get_datetime(add_days(to_date, 1))
+
+
+def parse_date(value, label: str) -> datetime.date:
+	"""The date, or a clear message for a value that is not one (a zero date, text, month 13)."""
+	try:
+		date = getdate(value)
+	except Exception:
+		date = None
+	if not date:
+		frappe.throw(_("{0} {1} is not a valid date").format(label, frappe.bold(escape_html(str(value)))))
+	return date
+
+
+def escape_text(rows, columns) -> list:
+	"""Escape the text cells: the report grid renders cell values as HTML, and some of this text was
+	typed on a station (a skip reason) or reported by it (device states, version)."""
+	fields = [column["fieldname"] for column in columns if column.get("fieldtype") in TEXT_FIELDTYPES]
+	for row in rows:
+		for field in fields:
+			if isinstance(row.get(field), str):
+				row[field] = escape_html(row[field])
+	return rows
 
 
 def range_conditions(start, end) -> list:
@@ -69,9 +92,9 @@ def online_since() -> datetime.datetime:
 
 @frappe.whitelist()
 def stations_online(filters=None) -> dict:
-	"""Number card: stations that called the server in the last ONLINE_MINUTES minutes."""
+	"""Number card: enabled stations that called the server in the last ONLINE_MINUTES minutes."""
 	frappe.only_for(REPORT_ROLES)
-	count = frappe.db.count("Pack Station", {"last_seen": [">=", online_since()]})
+	count = frappe.db.count("Pack Station", {"enabled": 1, "last_seen": [">=", online_since()]})
 	return {"value": count, "fieldtype": "Int", "route": ["query-report", "Station Health"]}
 
 

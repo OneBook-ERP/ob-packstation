@@ -12,6 +12,7 @@ from ob_packstation.reports import (
 	choice,
 	day_range,
 	equal_conditions,
+	escape_text,
 	range_conditions,
 )
 
@@ -39,7 +40,7 @@ def execute(filters=None):
 	rows, message = cartons(FIELDS, conditions)
 	for row in rows:
 		row.repost = row.carton
-	return columns(), rows, message
+	return columns(), escape_text(rows, columns()), message
 
 
 def columns():
@@ -48,7 +49,7 @@ def columns():
 		{"fieldname": "stock_status", "label": _("Stock Status"), "fieldtype": "Data", "width": 100},
 		{"fieldname": "stock_error", "label": _("Error"), "fieldtype": "Small Text", "width": 320},
 		{"fieldname": "stock_attempts", "label": _("Attempts"), "fieldtype": "Int", "width": 80},
-		{"fieldname": "repost", "label": _("Action"), "fieldtype": "Data", "width": 90},
+		{"fieldname": "repost", "label": _("Action"), "fieldtype": "Data", "width": 230},
 		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
 		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
 		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},

@@ -818,3 +818,43 @@ class TestStationApi(IntegrationTestCase):
 		for fieldname in self.TELEMETRY:
 			with self.subTest(fieldname=fieldname):
 				self.assertTrue(meta.get_field(fieldname).read_only)
+
+	# --- Task 6 fix round: markup from a station never reaches the database as markup ------------
+
+	XSS = '<img src=x onerror="alert(1)">'
+
+	def test_a_version_with_markup_characters_is_dropped(self):
+		get_station_config(software_version="1.0")
+		for bad in (self.XSS, "1.0 & co", '1.0"', "1.0'", "1<2", "2>1"):
+			with self.subTest(version=bad):
+				get_station_config(software_version=bad)
+				self.assertEqual(self.telemetry().software_version, "1.0")
+		get_station_config(software_version="1.2.3-rc1+build.7")
+		self.assertEqual(self.telemetry().software_version, "1.2.3-rc1+build.7")
+
+	def test_a_skip_reason_keeps_its_text_but_loses_markup(self):
+		receive_carton(self.payload())
+		update_label(
+			"API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, f"Jam {self.XSS} on <b>roll</b> & reload"
+		)
+		reason = self.label_row().label_skip_reason
+		for character in "<>":
+			self.assertNotIn(character, reason)
+		self.assertNotIn("onerror", reason)
+		for text in ("Jam", "roll", "& reload"):
+			self.assertIn(text, reason)
+
+	def test_a_skip_reason_sent_with_the_carton_loses_markup(self):
+		payload = self.payload()
+		payload.update(
+			label_status="Skipped",
+			label_printed_at="2026-12-08T10:30:00Z",
+			label_skip_reason=f"{self.XSS}Printer offline",
+		)
+		receive_carton(payload)
+		self.assertEqual(self.label_row().label_skip_reason, "Printer offline")
+
+	def test_a_skip_reason_that_is_only_markup_is_refused(self):
+		receive_carton(self.payload())
+		with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
+			update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)

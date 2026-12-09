@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 import frappe
 from frappe import _
 from frappe.exceptions import DuplicateEntryError
-from frappe.utils import get_datetime, get_system_timezone, now_datetime
+from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
 from ob_packstation import credentials, stock_posting
 
@@ -288,12 +288,23 @@ def read_device_state(value) -> str | None:
 	return value if isinstance(value, str) and value in DEVICE_STATES else None
 
 
+# Characters that could make a stored version markup on a desk page (reports render cells as HTML).
+MARKUP_CHARACTERS = set("<>&\"'")
+
+
 def read_version(value) -> str | None:
-	"""Printable text, cut to its cap; blank or anything else is left out."""
+	"""Printable text without markup characters, cut to its cap; blank or anything else is left out."""
 	if not isinstance(value, str):
 		return None
 	value = value.strip()[:VERSION_LIMIT]
-	return value if value and value.isprintable() else None
+	if not value or not value.isprintable() or MARKUP_CHARACTERS & set(value):
+		return None
+	return value
+
+
+def plain_text(value: str) -> str:
+	"""Free text typed on a station, without HTML: tags are removed, then any stray angle bracket."""
+	return " ".join(strip_html_tags(value).replace("<", " ").replace(">", " ").split())
 
 
 def changed_telemetry(station: frappe._dict, telemetry: dict) -> dict:
@@ -562,14 +573,15 @@ def read_label(label_status, label_printed_at, skipped_by, reason) -> dict:
 		frappe.throw(_("skipped_by must be text"), frappe.ValidationError)
 	if reason is not None and not isinstance(reason, str):
 		frappe.throw(_("reason must be text"), frappe.ValidationError)
-	if label_status == "Skipped" and not (reason or "").strip():
+	reason = plain_text(reason or "")
+	if label_status == "Skipped" and not reason:
 		frappe.throw(_("A skipped label needs a reason"), frappe.ValidationError)
 	skipped = label_status == "Skipped"
 	return {
 		"label_status": label_status,
 		"label_printed_at": to_system_datetime(label_printed_at, "label_printed_at"),
 		"label_skipped_by": (skipped_by or None) if skipped else None,
-		"label_skip_reason": reason.strip() if skipped else None,
+		"label_skip_reason": reason if skipped else None,
 	}
 
 

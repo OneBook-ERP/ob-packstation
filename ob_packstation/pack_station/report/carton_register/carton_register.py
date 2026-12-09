@@ -10,6 +10,7 @@ from ob_packstation.reports import (
 	choice,
 	day_range,
 	equal_conditions,
+	escape_text,
 	range_conditions,
 )
 
@@ -48,7 +49,7 @@ def execute(filters=None):
 		},
 	)
 	rows, message = cartons(FIELDS, conditions)
-	return columns(), rows, message
+	return columns(), escape_text(rows, columns()), message
 
 
 def columns():
