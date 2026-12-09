@@ -1,8 +1,12 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import cint
 
 from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings, validate_item_posting
+
+# Row fields that feed the stock posting rules; a change to any of them re-checks the row.
+POSTING_ROW_FIELDS = ("item", "production_mode", "stock_basis", "allow_zero_valuation_rate", "enabled")
 
 
 class PackStation(Document):
@@ -25,11 +29,30 @@ class PackStation(Document):
 		self.validate_stock_posting()
 
 	def validate_stock_posting(self):
-		"""The default item posts with the site defaults; listed items check their own overrides."""
+		"""Check what this save changes: a new or re-enabled station, a changed default item, changed rows.
+
+		Disabled stations and rows are skipped, and unchanged rows are not re-checked, so a legacy row
+		made invalid by a later change elsewhere never blocks an unrelated save (the posting job refuses
+		it at run time).
+		"""
+		if not cint(self.enabled):
+			return
+		before = self.get_doc_before_save()
+		recheck_all = before is None or not cint(before.enabled)
 		settings = get_settings()
-		validate_item_posting(self.item, effective_mode(None, settings), effective_basis(None, settings))
+		if recheck_all or before.item != self.item:
+			validate_item_posting(self.item, effective_mode(None, settings), effective_basis(None, settings))
+		before_rows = {row.name: row for row in before.items} if before else {}
 		for row in self.items:
-			row.validate()
+			if not cint(row.enabled):
+				continue
+			old = before_rows.get(row.name)
+			if (
+				recheck_all
+				or old is None
+				or any((old.get(field) or "") != (row.get(field) or "") for field in POSTING_ROW_FIELDS)
+			):
+				row.validate()
 
 	def validate_items(self):
 		"""Each listed item once (the default included), with settings a station can weigh against."""

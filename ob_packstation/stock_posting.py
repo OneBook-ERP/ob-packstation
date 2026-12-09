@@ -36,12 +36,14 @@ def validate_station_items(settings):
 	if settings.get("default_mode") == COMPLETE:
 		validate_mode_a()
 	problems = []
-	for station in frappe.get_all("Pack Station", fields=["name", "item"], order_by="name"):
+	for station in frappe.get_all(
+		"Pack Station", filters={"enabled": 1}, fields=["name", "item"], order_by="name"
+	):
 		rows = [frappe._dict(item=station.item, row=None)] + [
 			frappe._dict(item=row.item, row=row)
 			for row in frappe.get_all(
 				"Pack Station Item",
-				filters={"parent": station.name, "parenttype": "Pack Station"},
+				filters={"parent": station.name, "parenttype": "Pack Station", "enabled": 1},
 				fields=["item", "production_mode", "stock_basis"],
 				order_by="idx",
 			)
@@ -64,13 +66,17 @@ def validate_item_posting(item_code, mode, basis):
 
 
 def item_posting_problem(item_code, mode, basis) -> str | None:
-	"""Why this item cannot post with this mode and basis, or None."""
+	"""Why this item cannot post with this mode and basis, or None. A disabled item is not checked."""
+	if not item_code:
+		return None
+	item = frappe.db.get_value(
+		"Item", item_code, ["stock_uom", "variant_of", "has_serial_no", "disabled"], as_dict=True
+	)
+	if not item or cint(item.disabled):
+		return None
 	if mode == COMPLETE and mode_a_blocked():
 		return mode_a_message()
-	if basis == CARTON or not item_code:
-		return None
-	item = frappe.db.get_value("Item", item_code, ["stock_uom", "variant_of", "has_serial_no"], as_dict=True)
-	if not item:
+	if basis == CARTON:
 		return None
 	if cint(item.has_serial_no):
 		return _(

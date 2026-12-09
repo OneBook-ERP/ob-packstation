@@ -42,6 +42,12 @@ POSTED_STATUSES = ("Draft", "Posted")
 class Carton(Document):
 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
 
+	def before_insert(self):
+		"""A new carton has no stock posting yet, whatever the caller sent."""
+		self.stock_status = "Not Applicable"
+		for field in STOCK_FIELDS[1:]:
+			self.set(field, 0 if field == "stock_attempts" else None)
+
 	def validate(self):
 		self.validate_quantity()
 		self.validate_totals()

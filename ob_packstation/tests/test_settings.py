@@ -347,6 +347,201 @@ class TestPackStationSettings(IntegrationTestCase):
 		settings.default_mode = COMPLETE
 		settings.save()
 
+	# -- fix round 1: validation scope (I1) ----------------------------------------
+
+	def make_legacy_invalid_station(self):
+		"""Station TS1 with two rows that were valid when saved and are invalid now."""
+		self.set_mode_a_serial_switch(0)
+		mode_a = self.make_item("_TS Legacy Mode A")
+		serial = self.make_item("_TS Legacy Serial", serial=1, conversions=(("Pack", 1),))
+		station = self.add_row(mode_a, production_mode=COMPLETE)
+		station.append(
+			"items",
+			{
+				"item": serial,
+				"target_weight_grams": 4500,
+				"tolerance_grams": 100,
+				"packs_per_carton": 6,
+				"items_per_pack": 24,
+			},
+		)
+		station.save()
+		frappe.db.set_value("Pack Station Item", station.items[1].name, "stock_basis", "Pack")
+		self.set_mode_a_serial_switch(1)
+		with self.assertRaises(ValidationError):  # the legacy data really is invalid now
+			self.add_row(self.make_item("_TS Legacy Probe"), production_mode=COMPLETE).save()
+		return station.name
+
+	def posting_enabled_settings(self):
+		"""Posting turned on while the data was valid, then the legacy rows went bad."""
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.enable_stock_posting = 1
+		settings.save()
+		self.make_legacy_invalid_station()
+		return frappe.get_doc("Pack Station Settings")
+
+	def test_turning_posting_off_ignores_invalid_legacy_rows(self):
+		settings = self.posting_enabled_settings()
+		settings.enable_stock_posting = 0
+		settings.save()
+		self.assertEqual(frappe.db.get_single_value("Pack Station Settings", "enable_stock_posting"), 0)
+
+	def test_changing_max_attempts_ignores_invalid_legacy_rows(self):
+		settings = self.posting_enabled_settings()
+		settings.max_attempts = 9
+		settings.save()
+
+	def test_a_partly_stored_settings_record_ignores_invalid_legacy_rows(self):
+		self.make_legacy_invalid_station()
+		frappe.db.set_single_value("Pack Station Settings", "enable_stock_posting", 1)
+		frappe.clear_document_cache("Pack Station Settings", "Pack Station Settings")
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.enable_stock_posting = 0
+		settings.max_attempts = 5
+		settings.save()
+
+	def test_disabling_a_station_ignores_its_invalid_rows(self):
+		name = self.make_legacy_invalid_station()
+		station = frappe.get_doc("Pack Station", name)
+		station.enabled = 0
+		station.save()
+		self.assertEqual(frappe.db.get_value("Pack Station", name, "enabled"), 0)
+
+	def test_changing_a_tolerance_ignores_unchanged_invalid_rows(self):
+		name = self.make_legacy_invalid_station()
+		station = frappe.get_doc("Pack Station", name)
+		station.tolerance_grams = 12
+		station.save()
+		self.assertEqual(frappe.db.get_value("Pack Station", name, "tolerance_grams"), 12)
+
+	def test_a_changed_row_is_still_checked(self):
+		name = self.make_legacy_invalid_station()
+		station = frappe.get_doc("Pack Station", name)
+		station.items[1].tolerance_grams = 90
+		station.save()  # an unrelated row field: not re-checked
+		station = frappe.get_doc("Pack Station", name)
+		station.items[1].stock_basis = "Piece"
+		with self.assertRaisesRegex(ValidationError, SERIAL_MESSAGE):
+			station.save()
+
+	def test_re_enabling_a_station_checks_its_rows(self):
+		name = self.make_legacy_invalid_station()
+		frappe.db.set_value("Pack Station", name, "enabled", 0)
+		station = frappe.get_doc("Pack Station", name)
+		station.enabled = 1
+		with self.assertRaises(ValidationError):
+			station.save()
+
+	def test_turning_posting_on_checks_enabled_stations(self):
+		self.make_legacy_invalid_station()
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.enable_stock_posting = 1
+		with self.assertRaisesRegex(ValidationError, MODE_A_MESSAGE):
+			settings.save()
+
+	def test_disabled_rows_and_disabled_items_are_not_checked(self):
+		serial = self.make_item("_TS Disabled Row Serial", serial=1, conversions=(("Pack", 1),))
+		self.add_row(serial, stock_basis="Pack", enabled=0).save()
+		retired = self.make_item("_TS Retired Serial", serial=1, conversions=(("Pack", 1),))
+		frappe.db.set_value("Item", retired, "disabled", 1)
+		self.add_row(retired, stock_basis="Pack").save()
+
+	def test_settings_skip_disabled_stations_rows_and_items(self):
+		self.set_mode_a_serial_switch(1)
+		frappe.db.set_value("Pack Station", {"name": ["is", "set"]}, "enabled", 0)
+		mode_a = self.make_item("_TS Skipped Mode A")
+		self.set_mode_a_serial_switch(0)
+		self.add_row(mode_a, production_mode=COMPLETE).save()
+		self.set_mode_a_serial_switch(1)
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.enable_stock_posting = 1
+		settings.save()
+
+	def test_max_attempts_must_be_at_least_one(self):
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.max_attempts = 0
+		with self.assertRaisesRegex(ValidationError, "Max Attempts must be at least 1"):
+			settings.save()
+
+	# -- fix round 1: carton (M1, M3) ------------------------------------------------
+
+	def test_a_new_carton_always_starts_without_stock(self):
+		carton = frappe.get_doc(
+			{
+				"doctype": "Carton",
+				"carton_code": "TS1-0101",
+				"station": self.station.name,
+				"item": self.item,
+				"target_weight_grams": 500,
+				"tolerance_grams": 10,
+				"pack_count": 1,
+				"total_weight_grams": 500,
+				"packs": [{"sequence": 1, "weight_grams": 500}],
+				"stock_status": "Posted",
+				"stock_entry": "MAT-STE-FAKE-0001",
+				"stock_mode_used": RECEIVE,
+				"stock_error": "sent by the caller",
+				"stock_posted_at": "2026-12-09 10:00:00",
+				"stock_attempts": 3,
+			}
+		)
+		carton.flags.stock_posting = True
+		carton.flags.ignore_links = True  # as if the caller named a real Stock Entry
+		carton.insert()
+		self.assertEqual(
+			frappe.db.get_value("Carton", "TS1-0101", list(STOCK_FIELDS)),
+			("Not Applicable", None, None, None, None, 0),
+		)
+
+	def test_desk_save_cannot_set_a_stock_entry(self):
+		self.make_carton("TS1-0102")
+		carton = frappe.get_doc("Carton", "TS1-0102")
+		carton.stock_entry = "MAT-STE-FAKE-0002"
+		carton.flags.ignore_links = True  # as if the caller named a real Stock Entry
+		with self.assertRaisesRegex(ValidationError, "stock_entry"):
+			carton.save()
+
+	def test_work_order_and_company_change_through_the_posting_path_only_once_posted(self):
+		current = self.make_carton("TS1-0103").company  # new docs take the user's default company
+		company = None if current else frappe.get_all("Company", limit=1, pluck="name")[0]
+		frappe.db.set_value("Carton", "TS1-0103", "stock_status", "Posted", update_modified=False)
+		for field, value in (("work_order", "MFG-WO-FAKE-0001"), ("company", company)):
+			carton = frappe.get_doc("Carton", "TS1-0103")
+			carton.set(field, value)
+			carton.flags.ignore_links = True  # no Work Order exists on the dev site
+			with self.assertRaisesRegex(ValidationError, field):
+				carton.save()
+			carton = frappe.get_doc("Carton", "TS1-0103")
+			carton.flags.stock_posting = True
+			carton.flags.ignore_links = True  # no Work Order exists on the dev site
+			carton.set(field, value)
+			carton.save()
+			self.assertEqual(frappe.db.get_value("Carton", "TS1-0103", field), value)
+
+	def test_a_stock_entry_link_locks_the_stock_context(self):
+		self.make_carton("TS1-0104")
+		frappe.db.set_value(
+			"Carton",
+			"TS1-0104",
+			{"stock_status": "Pending", "stock_entry": "MAT-STE-FAKE-0003"},
+			update_modified=False,
+		)
+		carton = frappe.get_doc("Carton", "TS1-0104")
+		carton.warehouse = frappe.get_all("Warehouse", filters={"is_group": 0}, limit=1, pluck="name")[0]
+		carton.flags.ignore_links = True  # the stored Stock Entry is a stand-in
+		with self.assertRaisesRegex(ValidationError, "warehouse"):
+			carton.save()
+
+	def test_a_flags_key_sent_through_the_api_is_ignored(self):
+		from frappe.client import save
+
+		self.make_carton("TS1-0105")
+		values = frappe.get_doc("Carton", "TS1-0105").as_dict()
+		values.update({"stock_status": "Posted", "flags": {"stock_posting": 1}})
+		with self.assertRaisesRegex(ValidationError, "stock_status"):
+			save(values)
+		self.assertEqual(frappe.db.get_value("Carton", "TS1-0105", "stock_status"), "Not Applicable")
+
 	# -- effective values -------------------------------------------------------
 
 	def test_effective_mode_and_basis_resolve_the_site_default(self):
