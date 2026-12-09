@@ -1252,3 +1252,63 @@ def activate_serial_batch_setting(confirm: int = 0) -> dict:
 
 def serial_batch_active() -> int:
 	return cint(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING, cache=False))
+
+
+# Cartons queued by one "Post existing cartons" call; the manager runs it again for the rest.
+POST_EXISTING_LIMIT = 500
+MANAGER_ROLES = ("Pack Station Manager", "System Manager")
+
+
+@frappe.whitelist(methods=["POST"])
+def post_existing_cartons(from_date=None, to_date=None, station=None) -> dict:
+	"""Queue the posting of Closed cartons that were received while posting was off (Not
+	Applicable), oldest first, at most POST_EXISTING_LIMIT per call (Pack Station Manager).
+
+	Optional whole-day range on closed_at (site timezone; From alone runs to today, To alone is
+	that day; at most a year) and station. Uses the same path as a
+	newly received carton (enqueue_posting): the carton turns Pending and its job starts after the
+	request commits; the sweeper picks up any job that could not be queued.
+	{"queued": n, "more": True when more cartons match}."""
+	from ob_packstation.reports import day_range
+
+	frappe.only_for(MANAGER_ROLES)
+	if not posting_enabled():
+		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
+	filters = [
+		["status", "=", "Closed"],
+		["stock_status", "=", NOT_APPLICABLE],
+		["stock_entry", "is", "not set"],
+	]
+	if station:
+		if not frappe.db.exists("Pack Station", station):
+			frappe.throw(
+				_("Pack Station {0} not found").format(frappe.bold(frappe.utils.escape_html(station)))
+			)
+		filters.append(["station", "=", station])
+	if from_date or to_date:
+		start, end = day_range(frappe._dict(from_date=from_date, to_date=to_date), default_days=1)
+		filters += [["closed_at", ">=", start], ["closed_at", "<", end]]
+	codes = frappe.get_all(
+		"Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=POST_EXISTING_LIMIT + 1
+	)
+	queued = 0
+	for code in codes[:POST_EXISTING_LIMIT]:
+		enqueue_posting(code)
+		queued += frappe.db.get_value("Carton", code, "stock_status") == PENDING
+	return {"queued": queued, "more": len(codes) > POST_EXISTING_LIMIT}
+
+
+def posting_summary(carton=None) -> dict:
+	"""What the desk shows about posting: on or off, and the mode and basis that apply (the site
+	defaults, or a carton's station overrides for its item)."""
+	settings = get_settings()
+	row = None
+	if carton and carton.station:
+		station = get_station(carton.station)
+		row = station_row(carton, station) if station else None
+	return {
+		"enabled": cint(settings.enable_stock_posting),
+		"mode": effective_mode(row, settings),
+		"basis": effective_basis(row, settings),
+		"auto_submit": cint(settings.auto_submit),
+	}

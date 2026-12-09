@@ -1,0 +1,316 @@
+{
+ "charts": [
+  {
+   "chart_name": "Cartons per Day",
+   "label": "Cartons per Day"
+  },
+  {
+   "chart_name": "Cartons per Station",
+   "label": "Cartons per Station"
+  },
+  {
+   "chart_name": "Pieces per Item",
+   "label": "Pieces per Item"
+  }
+ ],
+ "content": "[{\"id\":\"obpsnc000\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Cartons Today\",\"col\":3}},{\"id\":\"obpsnc001\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pieces Today\",\"col\":3}},{\"id\":\"obpsnc002\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Cartons Waiting to Post\",\"col\":3}},{\"id\":\"obpsnc003\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Failed Postings\",\"col\":3}},{\"id\":\"obpsnc004\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Held No Work Order\",\"col\":3}},{\"id\":\"obpsnc005\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Stations Online\",\"col\":3}},{\"id\":\"obpsnc006\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Labels Skipped 30 Days\",\"col\":3}},{\"id\":\"obpsspc000\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"obpsch000\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Cartons per Day\",\"col\":12}},{\"id\":\"obpsch001\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Cartons per Station\",\"col\":6}},{\"id\":\"obpsch002\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Pieces per Item\",\"col\":6}},{\"id\":\"obpshdr000\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Shortcuts</b></span>\",\"col\":12}},{\"id\":\"obpssc000\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Cartons\",\"col\":3}},{\"id\":\"obpssc001\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Stations\",\"col\":3}},{\"id\":\"obpssc002\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Operators\",\"col\":3}},{\"id\":\"obpssc003\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Station Settings\",\"col\":3}},{\"id\":\"obpssc004\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Work Order\",\"col\":3}},{\"id\":\"obpssc005\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"BOM\",\"col\":3}},{\"id\":\"obpssc006\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Stock Entry\",\"col\":3}},{\"id\":\"obpssc007\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Serial No\",\"col\":3}},{\"id\":\"obpssc008\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Item\",\"col\":3}},{\"id\":\"obpshdr001\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Reports and Masters</b></span>\",\"col\":12}},{\"id\":\"obpscd000\",\"type\":\"card\",\"data\":{\"card_name\":\"Reports\",\"col\":4}},{\"id\":\"obpscd001\",\"type\":\"card\",\"data\":{\"card_name\":\"Pack Station\",\"col\":4}},{\"id\":\"obpscd002\",\"type\":\"card\",\"data\":{\"card_name\":\"ERPNext\",\"col\":4}}]",
+ "creation": "2026-12-09 23:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "package",
+ "idx": 0,
+ "indicator_color": "",
+ "is_hidden": 0,
+ "label": "Packing",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Reports",
+   "link_count": 4,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Carton Register",
+   "link_count": 0,
+   "link_to": "Carton Register",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Posting Exceptions",
+   "link_count": 0,
+   "link_to": "Posting Exceptions",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Label Exceptions",
+   "link_count": 0,
+   "link_to": "Label Exceptions",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Station Health",
+   "link_count": 0,
+   "link_to": "Station Health",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Pack Station",
+   "link_count": 4,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Carton",
+   "link_count": 0,
+   "link_to": "Carton",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Pack Station",
+   "link_count": 0,
+   "link_to": "Pack Station",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Pack Operator",
+   "link_count": 0,
+   "link_to": "Pack Operator",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Pack Station Settings",
+   "link_count": 0,
+   "link_to": "Pack Station Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "ERPNext",
+   "link_count": 5,
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Work Order",
+   "link_count": 0,
+   "link_to": "Work Order",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "BOM",
+   "link_count": 0,
+   "link_to": "BOM",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Stock Entry",
+   "link_count": 0,
+   "link_to": "Stock Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Serial No",
+   "link_count": 0,
+   "link_to": "Serial No",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Item",
+   "link_count": 0,
+   "link_to": "Item",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "modified": "2026-12-09 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Pack Station",
+ "name": "Packing",
+ "number_cards": [
+  {
+   "label": "Cartons Today",
+   "number_card_name": "Cartons Today"
+  },
+  {
+   "label": "Pieces Today",
+   "number_card_name": "Pieces Today"
+  },
+  {
+   "label": "Cartons Waiting to Post",
+   "number_card_name": "Cartons Waiting to Post"
+  },
+  {
+   "label": "Failed Postings",
+   "number_card_name": "Failed Postings"
+  },
+  {
+   "label": "Held No Work Order",
+   "number_card_name": "Held No Work Order"
+  },
+  {
+   "label": "Stations Online",
+   "number_card_name": "Stations Online"
+  },
+  {
+   "label": "Labels Skipped 30 Days",
+   "number_card_name": "Labels Skipped 30 Days"
+  }
+ ],
+ "owner": "Administrator",
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "restrict_to_domain": "",
+ "roles": [
+  {
+   "role": "Pack Station Manager"
+  },
+  {
+   "role": "Pack Station User"
+  },
+  {
+   "role": "System Manager"
+  }
+ ],
+ "sequence_id": 50.0,
+ "shortcuts": [
+  {
+   "color": "Blue",
+   "doc_view": "List",
+   "label": "Cartons",
+   "link_to": "Carton",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Pack Stations",
+   "link_to": "Pack Station",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Pack Operators",
+   "link_to": "Pack Operator",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "",
+   "label": "Pack Station Settings",
+   "link_to": "Pack Station Settings",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Work Order",
+   "link_to": "Work Order",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "BOM",
+   "link_to": "BOM",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Stock Entry",
+   "link_to": "Stock Entry",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Serial No",
+   "link_to": "Serial No",
+   "stats_filter": "[]",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "List",
+   "label": "Item",
+   "link_to": "Item",
+   "stats_filter": "[]",
+   "type": "DocType"
+  }
+ ],
+ "standard": 1,
+ "title": "Packing",
+ "type": "Workspace"
+}

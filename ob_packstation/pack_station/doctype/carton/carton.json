@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 22:00:00.000000",
+ "modified": "2026-12-09 23:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -181,6 +181,7 @@
    "options": "Pending\nPrinted\nSkipped",
    "default": "Pending",
    "read_only": 1,
+   "in_list_view": 1,
    "in_standard_filter": 1,
    "description": "Pending until the station reports the label printed, or skipped by a supervisor (label done by hand)"
   },

@@ -43,6 +43,13 @@ POSTED_STATUSES = ("Draft", "Posted")
 class Carton(Document):
 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
 
+	def onload(self):
+		"""The form's posting banner (on or off, mode, basis) and the carton's Serial No, if any."""
+		from ob_packstation.stock_posting import posting_summary
+
+		self.set_onload("posting", posting_summary(self))
+		self.set_onload("serial_no", frappe.db.exists("Serial No", self.name) or None)
+
 	def before_insert(self):
 		"""A new carton has no stock posting yet, whatever the caller sent."""
 		self.stock_status = "Not Applicable"

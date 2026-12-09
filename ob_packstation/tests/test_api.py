@@ -854,7 +854,27 @@ class TestStationApi(IntegrationTestCase):
 		receive_carton(payload)
 		self.assertEqual(self.label_row().label_skip_reason, "Printer offline")
 
-	def test_a_skip_reason_that_is_only_markup_is_refused(self):
+	def test_a_skip_reason_that_is_only_markup_is_stored_as_a_placeholder(self):
+		# The operator gave a reason, it just held no text: keep the outcome, never refuse it.
 		receive_carton(self.payload())
-		with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
-			update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
+		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
+		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
+		# the same outcome sent again is the same label, not a conflict
+		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
+		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
+
+	def test_a_carton_whose_skip_reason_is_only_markup_is_accepted(self):
+		payload = self.payload()
+		payload.update(
+			label_status="Skipped", label_printed_at="2026-12-08T10:30:00Z", label_skip_reason="<>"
+		)
+		receive_carton(payload)
+		self.assertTrue(frappe.db.exists("Carton", "API1-0001"))
+		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
+
+	def test_a_blank_skip_reason_is_still_refused(self):
+		receive_carton(self.payload())
+		for blank in ("", "   ", None):
+			with self.subTest(reason=blank):
+				with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
+					update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, blank)

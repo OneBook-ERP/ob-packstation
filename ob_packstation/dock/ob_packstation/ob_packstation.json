@@ -1,0 +1,24 @@
+{
+ "app": "ob_packstation",
+ "creation": "2026-12-09 23:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Dock",
+ "idx": 0,
+ "items": [
+  {
+   "added": 0,
+   "hidden": 0,
+   "icon": "package",
+   "link_to": "Packing",
+   "link_type": "Workspace",
+   "title": "Pack Station"
+  }
+ ],
+ "modified": "2026-12-09 23:00:00.000000",
+ "modified_by": "Administrator",
+ "mount_on": "erpnext",
+ "name": "ob_packstation",
+ "owner": "Administrator",
+ "standard": 1,
+ "user": ""
+}

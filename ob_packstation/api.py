@@ -302,6 +302,10 @@ def read_version(value) -> str | None:
 	return value
 
 
+# Stored for a skipped label whose reason held only markup (nothing left once tags are removed).
+NO_TEXT_REASON = "(no text)"
+
+
 def plain_text(value: str) -> str:
 	"""Free text typed on a station, without HTML: tags are removed, then any stray angle bracket."""
 	return " ".join(strip_html_tags(value).replace("<", " ").replace(">", " ").split())
@@ -573,9 +577,10 @@ def read_label(label_status, label_printed_at, skipped_by, reason) -> dict:
 		frappe.throw(_("skipped_by must be text"), frappe.ValidationError)
 	if reason is not None and not isinstance(reason, str):
 		frappe.throw(_("reason must be text"), frappe.ValidationError)
-	reason = plain_text(reason or "")
-	if label_status == "Skipped" and not reason:
+	if label_status == "Skipped" and not (reason or "").strip():
 		frappe.throw(_("A skipped label needs a reason"), frappe.ValidationError)
+	# A reason typed as nothing but markup strips to nothing: keep the carton and the outcome.
+	reason = plain_text(reason or "") or (NO_TEXT_REASON if (reason or "").strip() else "")
 	skipped = label_status == "Skipped"
 	return {
 		"label_status": label_status,
