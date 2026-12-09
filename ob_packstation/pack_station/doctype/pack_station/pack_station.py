@@ -3,7 +3,14 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings, validate_item_posting
+from ob_packstation.stock_posting import (
+	DEFAULT_ITEM_OVERRIDES,
+	default_item_row,
+	effective_basis,
+	effective_mode,
+	get_settings,
+	validate_item_posting,
+)
 
 # Row fields that feed the stock posting rules; a change to any of them re-checks the row.
 POSTING_ROW_FIELDS = ("item", "production_mode", "stock_basis", "allow_zero_valuation_rate", "enabled")
@@ -40,8 +47,12 @@ class PackStation(Document):
 		before = self.get_doc_before_save()
 		recheck_all = before is None or not cint(before.enabled)
 		settings = get_settings()
-		if recheck_all or before.item != self.item:
-			validate_item_posting(self.item, effective_mode(None, settings), effective_basis(None, settings))
+		if recheck_all or any(
+			(before.get(field) or "") != (self.get(field) or "")
+			for field in ("item", *DEFAULT_ITEM_OVERRIDES)
+		):
+			own = default_item_row(self)
+			validate_item_posting(self.item, effective_mode(own, settings), effective_basis(own, settings))
 		before_rows = {row.name: row for row in before.items} if before else {}
 		for row in self.items:
 			if not cint(row.enabled):

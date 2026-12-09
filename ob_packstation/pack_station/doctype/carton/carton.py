@@ -32,6 +32,7 @@ STOCK_FIELDS = [
 	"stock_error",
 	"stock_posted_at",
 	"stock_attempts",
+	"cancelled_stock_entry",
 ]
 # The only fields the posting job may change. A manager may pin the last three before posting.
 STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]

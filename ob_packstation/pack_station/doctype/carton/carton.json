@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 19:00:00.000000",
+ "modified": "2026-12-09 20:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -40,6 +40,7 @@
   "stock_section",
   "stock_status",
   "stock_entry",
+  "cancelled_stock_entry",
   "stock_mode_used",
   "column_break_stock",
   "stock_error",
@@ -265,6 +266,17 @@
    "options": "Stock Entry",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "cancelled_stock_entry",
+   "search_index": 1,
+   "fieldtype": "Link",
+   "label": "Cancelled Stock Entry",
+   "options": "Stock Entry",
+   "read_only": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "description": "The carton's last cancelled Stock Entry: an amendment of it is linked to the carton, or refused when the carton was posted again"
   },
   {
    "fieldname": "stock_mode_used",

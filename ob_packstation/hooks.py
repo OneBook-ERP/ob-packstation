@@ -279,6 +279,8 @@ doc_events = {
 		"on_submit": "ob_packstation.stock_posting.on_stock_entry_submit",
 		"on_cancel": "ob_packstation.stock_posting.on_stock_entry_cancel",
 		"on_trash": "ob_packstation.stock_posting.on_stock_entry_trash",
+		"validate": "ob_packstation.stock_posting.on_stock_entry_validate",
+		"after_insert": "ob_packstation.stock_posting.on_stock_entry_after_insert",
 	}
 }
 

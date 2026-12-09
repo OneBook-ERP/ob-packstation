@@ -1,6 +1,7 @@
 """Stock posting for received cartons: settings, effective mode and basis, and the checks they need."""
 
 from contextlib import contextmanager
+from functools import partial
 
 import frappe
 from frappe import _
@@ -18,7 +19,8 @@ def get_settings():
 
 
 def effective_mode(item_row, settings) -> str:
-	"""The production mode for a Pack Station Item row; None means the station's default item."""
+	"""The production mode for a Pack Station Item row (or the station's default-item overrides,
+	see default_item_row); None means the site default."""
 	mode = item_row.get("production_mode") if item_row else None
 	if mode and mode != SITE_DEFAULT:
 		return mode
@@ -26,7 +28,8 @@ def effective_mode(item_row, settings) -> str:
 
 
 def effective_basis(item_row, settings) -> str:
-	"""The stock quantity basis for a Pack Station Item row; None means the station's default item."""
+	"""The stock quantity basis for a Pack Station Item row (or the station's default-item
+	overrides); None means the site default."""
 	basis = item_row.get("stock_basis") if item_row else None
 	if basis and basis != SITE_DEFAULT:
 		return basis
@@ -39,9 +42,12 @@ def validate_station_items(settings):
 		validate_mode_a()
 	problems = []
 	for station in frappe.get_all(
-		"Pack Station", filters={"enabled": 1}, fields=["name", "item"], order_by="name"
+		"Pack Station",
+		filters={"enabled": 1},
+		fields=["name", "item", *DEFAULT_ITEM_OVERRIDES],
+		order_by="name",
 	):
-		rows = [frappe._dict(item=station.item, row=None)] + [
+		rows = [frappe._dict(item=station.item, row=default_item_row(station))] + [
 			frappe._dict(item=row.item, row=row)
 			for row in frappe.get_all(
 				"Pack Station Item",
@@ -151,6 +157,8 @@ FAILED = "Failed"
 HELD = "Held"
 CANCELLED = "Cancelled"
 REPOSTABLE = (FAILED, HELD, CANCELLED)
+# Pack Station fields that override the site defaults for the station's default item.
+DEFAULT_ITEM_OVERRIDES = ("production_mode", "stock_basis", "allow_zero_valuation_rate")
 POSTING_JOB = "ob_packstation.stock_posting.post_carton"
 # A failed carton waits this many minutes per attempt before the sweeper retries it.
 RETRY_MINUTES = 5
@@ -172,18 +180,28 @@ def max_attempts(settings) -> int:
 
 
 def enqueue_posting(code: str) -> None:
-	"""Queue posting of a newly received carton; the job starts after the request commits.
+	"""Mark a newly received carton Pending and queue its posting once the request has committed.
 
-	Never raises for a queue problem: the carton stays Pending and the sweeper picks it up."""
-	if not posting_enabled():
-		return
-	if frappe.db.get_value("Carton", code, "stock_status") != NOT_APPLICABLE:
-		return
-	frappe.db.set_value("Carton", code, "stock_status", PENDING, update_modified=False)
-	start_job(code, after_commit=True)
+	Never raises into receive_carton: any problem (settings, redis, the queue) is logged and the
+	carton is left for the sweeper (Pending), or Not Applicable when it was never marked."""
+	try:
+		if not posting_enabled():
+			return
+		if frappe.db.get_value("Carton", code, "stock_status") != NOT_APPLICABLE:
+			return
+		frappe.db.set_value("Carton", code, "stock_status", PENDING, update_modified=False)
+		after_commit(partial(start_job, code))
+	except Exception:
+		log_queue_error(code)
 
 
-def start_job(code: str, after_commit: bool = False) -> bool:
+def after_commit(callback):
+	"""Run after the request commits. start_job catches its own errors, so a redis failure there
+	cannot fail the commit (frappe.enqueue(enqueue_after_commit=True) would raise inside it)."""
+	frappe.db.after_commit.add(callback)
+
+
+def start_job(code: str) -> bool:
 	try:
 		frappe.enqueue(
 			POSTING_JOB,
@@ -191,12 +209,18 @@ def start_job(code: str, after_commit: bool = False) -> bool:
 			queue="default",
 			job_id=f"ob_packstation_post_carton::{code}",
 			deduplicate=True,
-			enqueue_after_commit=after_commit,
 		)
 	except Exception:
-		frappe.logger("ob_packstation").exception(f"Could not queue stock posting of carton {code}")
+		log_queue_error(code)
 		return False
 	return True
+
+
+def log_queue_error(code: str):
+	try:
+		frappe.logger("ob_packstation").exception(f"Could not queue stock posting of carton {code}")
+	except Exception:
+		pass
 
 
 def sweep_pending(now=None) -> int:
@@ -250,7 +274,7 @@ def post_carton(code: str) -> str | None:
 		return record(
 			code, {"stock_status": NOT_APPLICABLE, "stock_error": _("Carton was voided before it was posted")}
 		)
-	attempts = cint(carton.stock_attempts) + 1
+	attempts = cint(state.stock_attempts) + 1
 	frappe.db.savepoint(SAVEPOINT)
 	try:
 		with run_as(settings.posting_user or "Administrator"):
@@ -289,7 +313,10 @@ def run_as(user: str):
 def make_receipt(carton, settings) -> dict:
 	"""Create (and with auto_submit, submit) the Material Receipt; the Carton values to store."""
 	station = frappe.db.get_value(
-		"Pack Station", carton.station, ["name", "station_code", "item", "target_warehouse"], as_dict=True
+		"Pack Station",
+		carton.station,
+		["name", "station_code", "item", "target_warehouse", *DEFAULT_ITEM_OVERRIDES],
+		as_dict=True,
 	)
 	row = station_row(carton, station)
 	mode = effective_mode(row, settings)
@@ -330,7 +357,9 @@ def make_receipt(carton, settings) -> dict:
 			"stock_uom": item.stock_uom,
 			"conversion_factor": factor,
 			"transfer_qty": qty * factor,
-			"allow_zero_valuation_rate": allow_zero,
+			# Ticked below only when the item really has no rate: ticked, ERPNext skips the rate
+			# lookup and would post a rated item at zero.
+			"allow_zero_valuation_rate": 0,
 			# The carton code becomes the Serial No: ERPNext makes the Serial and Batch Bundle,
 			# and the Serial No itself, from these fields when the entry is submitted.
 			"serial_no": serial,
@@ -339,8 +368,11 @@ def make_receipt(carton, settings) -> dict:
 	)
 	entry.set_stock_entry_type()
 	entry.insert()
-	if not flt(entry.items[0].basic_rate) and not allow_zero:
-		frappe.throw(_("Item has no valuation rate: {0}").format(carton.item))
+	if not flt(entry.items[0].basic_rate):
+		if not allow_zero:
+			frappe.throw(_("Item has no valuation rate: {0}").format(carton.item))
+		entry.items[0].allow_zero_valuation_rate = 1
+		entry.save()
 	if cint(settings.auto_submit):
 		entry.submit()
 	posted = entry.docstatus == 1
@@ -356,9 +388,12 @@ def make_receipt(carton, settings) -> dict:
 
 
 def station_row(carton, station):
-	"""The Pack Station Item row the carton was packed under; None for the station's default item."""
-	if not station or carton.item == station.item:
+	"""The overrides the carton was packed under: the station's own for its default item, else the
+	Pack Station Item row (None for an item the station does not list: site defaults)."""
+	if not station:
 		return None
+	if carton.item == station.item:
+		return default_item_row(station)
 	rows = frappe.get_all(
 		"Pack Station Item",
 		filters={"parent": station.name, "parenttype": "Pack Station", "item": carton.item},
@@ -367,6 +402,13 @@ def station_row(carton, station):
 		limit=1,
 	)
 	return rows[0] if rows else None
+
+
+def default_item_row(station):
+	"""The station's default-item overrides, shaped like a Pack Station Item row."""
+	return frappe._dict(
+		{"item": station.item, **{field: station.get(field) for field in DEFAULT_ITEM_OVERRIDES}}
+	)
 
 
 def stock_quantity(carton, basis) -> float:
@@ -436,33 +478,65 @@ def linked_carton(entry: str) -> str | None:
 	return frappe.db.get_value("Carton", {"stock_entry": entry}, "name")
 
 
+def on_stock_entry_validate(doc, method=None):
+	"""Refuse an amendment of a carton's cancelled entry once the carton has another entry: it
+	would receive the carton twice (serial or not)."""
+	carton = amended_carton(doc)
+	if carton and carton.stock_entry and carton.stock_entry != doc.name:
+		frappe.throw(
+			_(
+				"Stock Entry {0} was the cancelled receipt of carton {1}, which now has Stock Entry {2}: "
+				"amending it would receive the carton twice"
+			).format(doc.amended_from, carton.name, carton.stock_entry)
+		)
+
+
+def on_stock_entry_after_insert(doc, method=None):
+	"""An amendment of a carton's cancelled entry becomes the carton's entry (Draft until submitted)."""
+	carton = amended_carton(doc, for_update=True)
+	if carton and not carton.stock_entry:
+		link_amendment(carton.name, doc)
+
+
 def on_stock_entry_submit(doc, method=None):
-	"""A carton's draft entry was submitted, or a cancelled entry was amended and submitted."""
+	"""A carton's draft entry (or an amendment of its cancelled one) was submitted: Posted."""
 	code = linked_carton(doc.name)
-	if not code and doc.get("amended_from"):
-		code = frappe.db.get_value(
-			"Carton",
-			{
-				"stock_status": CANCELLED,
-				"stock_entry": ["is", "not set"],
-				"stock_error": ["like", f"%{cancel_note_marker(doc.amended_from)}%"],
-			},
-			"name",
-		)
+	if not code:
+		carton = amended_carton(doc, for_update=True)
+		code = carton.name if carton and not carton.stock_entry else None
 	if code:
-		record(
-			code,
-			{
-				"stock_status": POSTED,
-				"stock_entry": doc.name,
-				"stock_posted_at": now_datetime(),
-				"stock_error": None,
-			},
-		)
+		link_amendment(code, doc, posted=True)
+
+
+def amended_carton(doc, for_update=False):
+	if not doc.get("amended_from"):
+		return None
+	return frappe.db.get_value(
+		"Carton",
+		{"cancelled_stock_entry": doc.amended_from},
+		["name", "stock_entry", "stock_status"],
+		as_dict=True,
+		for_update=for_update,
+	)
+
+
+def link_amendment(code: str, doc, posted: bool = False):
+	posted = posted or doc.docstatus == 1
+	record(
+		code,
+		{
+			"stock_status": POSTED if posted else DRAFT,
+			"stock_entry": doc.name,
+			"stock_posted_at": now_datetime() if posted else None,
+			"stock_error": None,
+		},
+	)
 
 
 def on_stock_entry_cancel(doc, method=None):
-	"""Cancelling a carton's entry makes the carton Cancelled and unlinks it, so it can be reposted."""
+	"""Cancelling a carton's entry makes the carton Cancelled and unlinks it, so it can be reposted.
+
+	The entry is kept as cancelled_stock_entry, so an amendment of it is linked or refused."""
 	code = linked_carton(doc.name)
 	if code:
 		record(
@@ -470,8 +544,9 @@ def on_stock_entry_cancel(doc, method=None):
 			{
 				"stock_status": CANCELLED,
 				"stock_entry": None,
+				"cancelled_stock_entry": doc.name,
 				"stock_posted_at": None,
-				"stock_error": f"{cancel_note_marker(doc.name)} by {frappe.session.user} on {now_datetime()}",
+				"stock_error": f"Stock Entry {doc.name} was cancelled by {frappe.session.user} on {now_datetime()}",
 			},
 		)
 
@@ -489,8 +564,3 @@ def on_stock_entry_trash(doc, method=None):
 				"stock_error": f"Stock Entry {doc.name} was deleted by {frappe.session.user} on {now_datetime()}",
 			},
 		)
-
-
-def cancel_note_marker(entry: str) -> str:
-	# Not translated: an amended entry finds its carton by this text.
-	return f"Stock Entry {entry} was cancelled"
