@@ -5,6 +5,7 @@ from functools import partial
 
 import frappe
 from frappe import _
+from frappe.query_builder.functions import Sum
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, strip_html_tags
 
 RECEIVE = "Receive Finished Goods"
@@ -287,14 +288,39 @@ def post_carton(code: str) -> str | None:
 		save_carton(carton, values)
 		return carton.stock_status
 	except Exception as error:
-		if frappe.db.is_deadlocked(error) or frappe.db.is_timedout(error):
-			raise  # the whole transaction is gone; the job runner retries it
+		if is_retryable(error):
+			# Not the carton's fault: the whole transaction must run again, so nothing is recorded.
+			raise retry_error(error) from error
 		frappe.db.rollback(save_point=SAVEPOINT)
 		frappe.local.message_log = []
 		status = HELD if isinstance(error, HoldCarton) else FAILED
 		return record(
 			code, {"stock_status": status, "stock_error": error_text(error), "stock_attempts": attempts}
 		)
+
+
+def is_retryable(error) -> bool:
+	"""A deadlock, a lock wait timeout or a stale Work Order: run the whole transaction again.
+
+	Frappe raises QueryDeadlockError / QueryTimeoutError for these (wrapping the driver error, so
+	frappe.db.is_deadlocked does not recognise them)."""
+	return (
+		isinstance(
+			error, (frappe.RetryBackgroundJobError, frappe.QueryDeadlockError, frappe.QueryTimeoutError)
+		)
+		or frappe.db.is_deadlocked(error)
+		or frappe.db.is_timedout(error)
+	)
+
+
+def retry_error(error):
+	"""The error to raise for a retryable one. Frappe's job runner (execute_job) rolls back and
+	re-runs the job only for RetryBackgroundJobError (or a raw driver InternalError), not for
+	QueryDeadlockError or QueryTimeoutError: wrap those. Past its retries, the carton is still
+	Pending or Failed as before, so the sweeper picks it up."""
+	if isinstance(error, frappe.RetryBackgroundJobError):
+		return error
+	return frappe.RetryBackgroundJobError(error_text(error))
 
 
 @contextmanager
@@ -317,10 +343,17 @@ def run_as(user: str):
 def make_entry(carton, settings) -> dict:
 	"""Create (and with auto_submit, submit) the carton's Stock Entry; the Carton values to store.
 
-	Complete Work Order makes a Manufacture entry against the pinned or oldest open Work Order.
-	Without one the carton is Held ("No Work Order") or, by if_no_work_order, received as Mode B.
-	A Held carton stays Held until a manager reposts it or pins a Work Order: the sweeper only
-	retries Pending and Failed cartons."""
+	Complete Work Order makes a Manufacture entry against the pinned Work Order, or the oldest open
+	one with room for the carton (see pick_work_order). With no open Work Order at all the carton
+	is Held ("No Work Order") or, by if_no_work_order, received as Mode B. With open Work Orders
+	but none with room it is Failed, never received: a Work Order is planned, and the sweeper's
+	retries find a raised or new one. A Held carton stays Held until a manager reposts it or pins a
+	Work Order: the sweeper only retries Pending and Failed cartons.
+
+	The oldest Work Order with room is picked even when ERPNext then refuses it, for example
+	because its Job Cards have not reported the quantity yet: such a Work Order holds up the item's
+	cartons (Failed with ERPNext's message) until its Job Cards are completed or a manager pins
+	another Work Order on the cartons."""
 	station = get_station(carton.station)
 	row = station_row(carton, station)
 	mode = effective_mode(row, settings)
@@ -331,6 +364,7 @@ def make_entry(carton, settings) -> dict:
 	)
 	if not cint(item.is_stock_item):
 		frappe.throw(_("Item {0} is not a stock item").format(carton.item))
+	factor = 1.0 if basis == CARTON else posting_conversion(carton.item, item, basis)
 	posting = frappe._dict(
 		carton=carton,
 		settings=settings,
@@ -338,15 +372,16 @@ def make_entry(carton, settings) -> dict:
 		basis=basis,
 		item=item,
 		allow_zero=cint(row.allow_zero_valuation_rate) if row else 0,
-		factor=1.0 if basis == CARTON else posting_conversion(carton.item, item, basis),
+		factor=factor,
+		need=flt(stock_quantity(carton, basis) * factor),
 		serial=carton.name if basis == CARTON and cint(item.has_serial_no) else None,
 	)
 	if mode == COMPLETE:
-		work_order = pick_work_order(carton)
+		company = carton_company(carton, station, settings)
+		work_order = pick_work_order(carton, need=posting.need, company=company)
 		if work_order:
 			return make_manufacture(posting, work_order)
 		if settings.get("if_no_work_order") != RECEIVE_IF_NO_WORK_ORDER:
-			company = carton_company(carton, station, settings)
 			raise HoldCarton(
 				_("No Work Order: no open Work Order for item {0}{1}").format(
 					carton.item, _(" in company {0}").format(company) if company else ""
@@ -381,44 +416,147 @@ def carton_company(carton, station=None, settings=None) -> str | None:
 	return frappe.db.get_value("Warehouse", warehouse, "company") if warehouse else None
 
 
+def carton_need(carton, settings=None) -> float | None:
+	"""What the carton is worth in stock UOM under its station's basis; None when it cannot
+	convert (the posting refuses that itself)."""
+	settings = settings or get_settings()
+	station = get_station(carton.station)
+	basis = effective_basis(station_row(carton, station), settings)
+	if basis == CARTON:
+		return 1.0
+	item = frappe.db.get_value("Item", carton.item, ["stock_uom", "variant_of"], as_dict=True)
+	factor = posting_conversion(carton.item, item, basis) if item else None
+	return flt(stock_quantity(carton, basis) * factor) if factor else None
+
+
 def remarks(carton, station) -> str:
 	return _("Pack Station carton {0} from station {1}").format(
 		carton.name, station.station_code if station else carton.station
 	)
 
 
+def fmt(value) -> str:
+	return f"{flt(value):g}"
+
+
 # -- Mode A: one Manufacture entry per carton against a Work Order ---------------------------
 
+# The Work Order values a carton's posting depends on; see lock_work_order.
+WORK_ORDER_STATE = ("docstatus", "status", "qty", "produced_qty", "process_loss_qty", "modified")
 
-def pick_work_order(carton) -> str | None:
-	"""The Work Order a carton completes: its pinned one while that is open, else the oldest open
-	submitted Work Order for the item in the carton's company; None when there is none."""
-	company = carton_company(carton)
-	if carton.get("work_order") and not work_order_problem(carton.work_order, carton.item, company):
+
+class StaleWorkOrder(frappe.RetryBackgroundJobError):
+	"""This transaction's snapshot of a Work Order is older than the row: post again from scratch.
+
+	args[0] is 1020 (ER_CHECKREAD, what MariaDB raises itself for this with snapshot isolation),
+	so frappe.db.is_deadlocked also recognises it; as a RetryBackgroundJobError the job runner
+	rolls back and re-runs the job in a new transaction."""
+
+	def __init__(self, work_order: str):
+		super().__init__(
+			1020,
+			_("Work Order {0} changed while this carton was being posted; post it again").format(work_order),
+		)
+
+
+def pick_work_order(carton, need=None, company=None) -> str | None:
+	"""The Work Order a carton completes; None when no Work Order is open at all.
+
+	Its pinned Work Order while that has room for the carton, else the oldest (by creation)
+	submitted Work Order for the item in the carton's company, Not Started or In Process and not
+	tracking semi-finished goods, that has room for `need` (the carton in stock UOM).
+	Room, in stock UOM, with p the Manufacturing Settings over-production allowance and draft(W) the
+	finished quantity of W's draft Manufacture entries, follows ERPNext's two checks:
+	produced + draft(W) < qty (check_duplicate_entry_for_work_order) and
+	qty * (1 + p/100) - produced - process loss - draft(W) >= need (update_work_order_qty).
+	When open Work Orders exist but none has room, this throws, naming the shortfall."""
+	if need is None:
+		need = carton_need(carton) or 0
+	if company is None:
+		company = carton_company(carton)
+	if carton.get("work_order") and not work_order_problem(carton.work_order, carton.item, company, need):
 		return carton.work_order
 	order = frappe.qb.DocType("Work Order")
 	query = (
 		frappe.qb.from_(order)
-		.select(order.name)
+		.select(order.name, order.qty, order.produced_qty, order.process_loss_qty)
 		.where(
 			(order.docstatus == 1)
 			& (order.production_item == carton.item)
 			& (order.status.isin(OPEN_WORK_ORDER))
-			& (order.qty > order.produced_qty)
 			& (order.track_semi_finished_goods == 0)
 		)
 		.orderby(order.creation)
 		.orderby(order.name)
-		.limit(1)
 	)
 	if company:
 		query = query.where(order.company == company)
-	rows = query.run(pluck=True)
-	return rows[0] if rows else None
+	candidates = query.run(as_dict=True)
+	if not candidates:
+		return None
+	drafts = draft_quantities([row.name for row in candidates])
+	for row in candidates:
+		if work_order_room(row, drafts.get(row.name, 0), need) is not None:
+			return row.name
+	oldest = candidates[0]
+	frappe.throw(
+		_(
+			"No open Work Order for item {0} has room for {1} (oldest {2} has {3} left): "
+			"raise it, create a new one or pin one"
+		).format(carton.item, fmt(need), oldest.name, fmt(room_left(oldest, drafts.get(oldest.name, 0))))
+	)
 
 
-def work_order_problem(name: str, item_code: str, company: str | None) -> str | None:
-	"""Why a carton of this item and company cannot complete this Work Order, or None."""
+def over_production_allowance() -> float:
+	return flt(
+		frappe.db.get_single_value(
+			"Manufacturing Settings", "overproduction_percentage_for_work_order", cache=False
+		)
+	)
+
+
+def room_left(order, draft) -> float:
+	"""How much more a Work Order can take, in stock UOM (never below zero)."""
+	precision = frappe.get_precision("Work Order", "qty")
+	if flt(flt(order.produced_qty) + flt(draft), precision) >= flt(order.qty, precision):
+		return 0.0
+	allowed = flt(order.qty) * (1 + over_production_allowance() / 100)
+	left = allowed - flt(order.produced_qty) - flt(order.process_loss_qty) - flt(draft)
+	return max(0.0, flt(left, precision))
+
+
+def work_order_room(order, draft, need):
+	"""The room left when it covers `need`, else None."""
+	left = room_left(order, draft)
+	precision = frappe.get_precision("Work Order", "qty")
+	return left if left > 0 and left >= flt(need, precision) else None
+
+
+def draft_quantities(work_orders) -> dict:
+	"""Finished quantity (stock UOM) of the draft Manufacture entries of each Work Order."""
+	if not work_orders:
+		return {}
+	entry = frappe.qb.DocType("Stock Entry")
+	detail = frappe.qb.DocType("Stock Entry Detail")
+	rows = (
+		frappe.qb.from_(detail)
+		.join(entry)
+		.on(entry.name == detail.parent)
+		.select(entry.work_order, Sum(detail.transfer_qty).as_("qty"))
+		.where(
+			(entry.work_order.isin(work_orders))
+			& (entry.purpose == "Manufacture")
+			& (entry.docstatus == 0)
+			& (detail.is_finished_item == 1)
+		)
+		.groupby(entry.work_order)
+	).run(as_dict=True)
+	return {row.work_order: flt(row.qty) for row in rows}
+
+
+def work_order_problem(name: str, item_code: str, company: str | None, need=None) -> str | None:
+	"""Why a carton of this item and company (worth `need` in stock UOM) cannot complete this
+	Work Order, or None."""
 	order = frappe.db.get_value(
 		"Work Order",
 		name,
@@ -430,6 +568,7 @@ def work_order_problem(name: str, item_code: str, company: str | None) -> str | 
 			"status",
 			"qty",
 			"produced_qty",
+			"process_loss_qty",
 			"track_semi_finished_goods",
 		],
 		as_dict=True,
@@ -448,25 +587,56 @@ def work_order_problem(name: str, item_code: str, company: str | None) -> str | 
 		)
 	if cint(order.track_semi_finished_goods):
 		return _("Work Order {0} tracks semi-finished goods through its Job Cards").format(name)
-	if order.status not in OPEN_WORK_ORDER or flt(order.qty) <= flt(order.produced_qty):
+	if order.status not in OPEN_WORK_ORDER:
 		return _("Work Order {0} is not open: it is {1} with {2} of {3} made").format(
-			name, order.status, flt(order.produced_qty), flt(order.qty)
+			name, order.status, fmt(order.produced_qty), fmt(order.qty)
+		)
+	draft = draft_quantities([name]).get(name, 0)
+	if need is not None and work_order_room(order, draft, need) is None:
+		return _("Work Order {0} has {1} left; the carton needs {2}").format(
+			name, fmt(room_left(order, draft)), fmt(need)
 		)
 	return None
+
+
+def work_order_snapshot(name):
+	"""The Work Order as this transaction's snapshot shows it (a plain, consistent read)."""
+	return frappe.db.get_value("Work Order", name, WORK_ORDER_STATE, as_dict=True)
+
+
+def lock_work_order(name: str):
+	"""Lock the Work Order row, and refuse to go on if this transaction's snapshot is older.
+
+	MariaDB runs at REPEATABLE READ: a transaction's plain reads all come from the snapshot taken at
+	its first plain read. The posting job reads plenty before it gets here (the carton, the station,
+	the picker's query), so if another carton of this Work Order committed meanwhile, the lock
+	alone would not help: SELECT ... FOR UPDATE returns the current row, but every plain read after
+	it, ERPNext's included (the sum of submitted Manufacture entries behind produced_qty and its
+	over-production check), would still see the snapshot without that carton, so this carton could
+	post past the allowance and overwrite produced_qty with a stale sum.
+
+	So after taking the lock, compare the locked (current) row with the snapshot's copy. Every
+	Manufacture submit or cancel rewrites the Work Order's produced_qty and modified, so equal rows
+	mean the snapshot already holds every committed Manufacture entry of this Work Order (a
+	transaction commits as a whole), and the lock keeps the next one out until we commit. Different
+	rows raise StaleWorkOrder: the job runner rolls back and posts again in a fresh transaction,
+	which re-picks with current numbers. The lock order stays Carton, Work Order, then ERPNext's
+	Bin and ledger rows."""
+	current = frappe.db.get_value("Work Order", name, WORK_ORDER_STATE, as_dict=True, for_update=True)
+	if current != work_order_snapshot(name):
+		raise StaleWorkOrder(name)
 
 
 def make_manufacture(posting, work_order: str) -> dict:
 	"""Complete part of the Work Order with ERPNext's own builder: raw materials follow the Work
 	Order (backflush from the source or WIP warehouse, or what was transferred), the finished good
-	goes to its FG warehouse, and ERPNext's own checks (stock, over-production allowance, job
-	cards) decide. The quantity is the carton's worth in stock UOM."""
+	goes to its FG warehouse, and ERPNext's own checks (stock, transfers, job cards) decide. The
+	quantity is the carton's worth in stock UOM."""
 	from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
 
 	carton = posting.carton
-	# Cartons of one Work Order post one at a time, so each sees what the last one produced.
-	frappe.db.get_value("Work Order", work_order, "name", for_update=True)
-	qty = flt(stock_quantity(carton, posting.basis) * posting.factor)
-	entry = frappe.get_doc(make_stock_entry(work_order, "Manufacture", qty))
+	lock_work_order(work_order)
+	entry = frappe.get_doc(make_stock_entry(work_order, "Manufacture", posting.need))
 	entry.remarks = remarks(carton, posting.station)
 	finished = finished_row(entry, carton.item)
 	if posting.serial:
@@ -476,7 +646,14 @@ def make_manufacture(posting, work_order: str) -> dict:
 	finished.allow_zero_valuation_rate = 0
 	entry.insert()
 	finished = finished_row(entry, carton.item)
-	finish_entry(entry, finished, posting)
+	finish_entry(
+		entry,
+		finished,
+		posting,
+		_("Finished good {0} would be valued at zero: its raw materials have no valuation rate").format(
+			carton.item
+		),
+	)
 	values = posted_values(entry, COMPLETE)
 	values.update(work_order=work_order, warehouse=finished.t_warehouse, company=entry.company)
 	return values
@@ -493,13 +670,13 @@ def finished_row(entry, item_code):
 	return rows[0]
 
 
-def finish_entry(entry, row, posting):
+def finish_entry(entry, row, posting, zero_message=None):
 	"""Refuse a made-up cost, then submit (auto_submit). ERPNext resolved the rate on insert; the
 	row is ticked only when that rate is zero and the item may post at zero, so a rated item never
 	posts at zero (ticked, ERPNext would skip the rate lookup)."""
 	if not flt(row.basic_rate):
 		if not posting.allow_zero:
-			frappe.throw(_("Item has no valuation rate: {0}").format(posting.carton.item))
+			frappe.throw(zero_message or _("Item has no valuation rate: {0}").format(posting.carton.item))
 		row.allow_zero_valuation_rate = 1
 		entry.save()
 	if cint(posting.settings.auto_submit):
@@ -560,7 +737,8 @@ def make_receipt(posting) -> dict:
 	entry.insert()
 	finish_entry(entry, entry.items[0], posting)
 	values = posted_values(entry, RECEIVE)
-	values.update(warehouse=warehouse, company=company)
+	# A Work Order left on the carton (a pin, or an earlier Mode A posting) was not completed.
+	values.update(warehouse=warehouse, company=company, work_order=None)
 	return values
 
 
@@ -612,7 +790,7 @@ def record(code: str, values: dict) -> str:
 	try:
 		save_carton(frappe.get_doc("Carton", code), values)
 	except Exception as error:
-		if frappe.db.is_deadlocked(error) or frappe.db.is_timedout(error):
+		if is_retryable(error):
 			raise
 		frappe.db.rollback(save_point=f"{SAVEPOINT}_record")
 		frappe.db.set_value("Carton", code, values)
@@ -653,14 +831,25 @@ def pin_work_order(carton: str, work_order: str) -> str:
 	"""Pin the Work Order a carton completes (Pack Station Manager); the carton's stock status.
 
 	Only before the carton has a Stock Entry (Pending, Held, Failed or Cancelled), and only an
-	open submitted Work Order for the carton's item and company. A Held carton goes back to
+	open submitted Work Order for the carton's item and company with room for the carton (see
+	pick_work_order; a pin that has lost its room by posting time falls back to the picker). A Held carton goes back to
 	Pending and is queued; a Failed or Cancelled one uses the pin on its next retry or Repost."""
 	frappe.only_for("Pack Station Manager")
 	code = carton
 	state = frappe.db.get_value(
 		"Carton",
 		code,
-		["name", "status", "station", "item", "company", "stock_status", "stock_entry"],
+		[
+			"name",
+			"status",
+			"station",
+			"item",
+			"company",
+			"pack_count",
+			"qty",
+			"stock_status",
+			"stock_entry",
+		],
 		as_dict=True,
 		for_update=True,
 	)
@@ -674,7 +863,7 @@ def pin_work_order(carton: str, work_order: str) -> str:
 		)
 	if state.status != "Closed":
 		frappe.throw(_("Carton {0} is {1}: it will not be posted").format(code, state.status))
-	problem = work_order_problem(work_order, state.item, carton_company(state))
+	problem = work_order_problem(work_order, state.item, carton_company(state), carton_need(state))
 	if problem:
 		frappe.throw(problem)
 	values = {"work_order": work_order}

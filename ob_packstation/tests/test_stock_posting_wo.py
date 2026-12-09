@@ -5,7 +5,10 @@ from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
+from ob_packstation import stock_posting
 from ob_packstation.stock_posting import (
+	StaleWorkOrder,
+	lock_work_order,
 	mode_a_message,
 	pick_work_order,
 	pin_work_order,
@@ -334,23 +337,32 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		self.assertEqual(self.manufacture_entries(order), [])
 		self.assertFalse(frappe.db.exists("Serial No", carton.name))
 
-	def pack_work_order(self, qty):
-		"""A non-serial item packed 24 to a Pack (Pack basis), its BOM and a Work Order."""
+	def pack_item(self):
+		"""A non-serial item packed 24 to a Pack (Pack basis) and its BOM."""
 		item = self.make_item("PSP-PACK", rate=2, conversions=[("Pack", 24)])
 		self.add_row(item, stock_basis="Pack")
-		return item, self.make_work_order(qty=qty, item=item, bom=self.make_bom(item, rm_qty=1))
+		return item, self.make_bom(item, rm_qty=1)
 
-	def test_over_production_fails_with_erpnexts_text_and_reposts_once_the_order_is_raised(self):
+	def pack_work_order(self, qty):
+		"""The Pack item and one Work Order for it."""
+		item, bom = self.pack_item()
+		return item, self.make_work_order(qty=qty, item=item, bom=bom)
+
+	def no_room(self, item, need, order, left):
+		return (
+			f"No open Work Order for item {item} has room for {need} "
+			f"(oldest {order} has {left} left): raise it, create a new one or pin one"
+		)
+
+	def test_over_production_fails_with_no_room_and_reposts_once_the_order_is_raised(self):
 		item, order = self.pack_work_order(qty=24)
-		self.enable_mode_a()
+		# Even with the Mode B fallback on: a Work Order is planned, so the carton is not received.
+		self.enable_mode_a(if_no_work_order="Receive as finished goods")
 		reply, _calls = self.receive(self.payload(item=item, packs=2))  # 48 Nos
 		code = reply["carton_code"]
 		carton = self.carton(code)
 		self.assertEqual(carton.stock_status, "Failed")
-		# ERPNext's own check (validate_finished_goods), word for word.
-		self.assertEqual(
-			carton.stock_error, "For quantity 48.0 should not be greater than allowed quantity 24.0"
-		)
+		self.assertEqual(carton.stock_error, self.no_room(item, 48, order, 24))
 		self.assertFalse(carton.stock_entry)
 		self.assertEqual((self.produced(order), self.manufacture_entries(order)), (0, []))
 		# Raise the order: cancel it and submit an amendment for 48.
@@ -378,6 +390,175 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		row = self.finished_row(self.entry_of(carton.name))
 		self.assertEqual((row.transfer_qty, row.serial_no), (48, None))
 		self.assertEqual(self.produced(order), 48)
+
+	def test_a_newer_work_order_with_room_wins_over_an_older_one_without(self):
+		item, bom = self.pack_item()
+		older = self.make_work_order(qty=10, item=item, bom=bom)
+		newer = self.make_work_order(qty=48, item=item, bom=bom)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(item=item, packs=2))  # 48 Nos
+		carton = self.carton(reply["carton_code"])
+		self.assertEqual(carton.stock_status, "Posted", carton.stock_error)
+		self.assertEqual(carton.work_order, newer)
+		self.assertEqual((self.produced(older), self.produced(newer)), (0, 48))
+
+	def test_when_no_open_work_order_has_room_the_carton_fails_and_is_not_held(self):
+		item, bom = self.pack_item()
+		older = self.make_work_order(qty=10, item=item, bom=bom)
+		self.make_work_order(qty=20, item=item, bom=bom)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(item=item, packs=1))  # 24 Nos
+		carton = self.carton(reply["carton_code"])
+		self.assertEqual(carton.stock_status, "Failed")
+		self.assertEqual(carton.stock_error, self.no_room(item, 24, older, 10))
+		self.assertFalse(carton.stock_entry)
+
+	def test_draft_manufacture_entries_fill_a_work_order(self):
+		item, bom = self.pack_item()
+		first = self.make_work_order(qty=24, item=item, bom=bom)
+		second = self.make_work_order(qty=24, item=item, bom=bom)
+		self.enable_mode_a(auto_submit=0)
+		one, _calls = self.receive(self.payload(item=item, packs=1))
+		two, _calls = self.receive(self.payload(item=item, packs=1))
+		self.assertEqual(self.carton(one["carton_code"]).stock_status, "Draft")
+		carton = self.carton(two["carton_code"])
+		self.assertEqual(carton.stock_status, "Draft", carton.stock_error)
+		self.assertEqual((self.carton(one["carton_code"]).work_order, carton.work_order), (first, second))
+
+	def test_a_carton_that_would_overshoot_what_is_already_made_fails(self):
+		item, order = self.pack_work_order(qty=24)
+		made = frappe.get_doc(make_stock_entry(order, "Manufacture", 23))
+		made.insert()
+		made.submit()
+		self.assertEqual(self.produced(order), 23)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(item=item, packs=1))  # 24 Nos
+		carton = self.carton(reply["carton_code"])
+		self.assertEqual(carton.stock_status, "Failed")
+		self.assertEqual(carton.stock_error, self.no_room(item, 24, order, 1))
+		self.assertEqual((self.produced(order), self.manufacture_entries(order)), (23, [made.name]))
+
+	def test_pin_refuses_a_work_order_without_room_and_a_stale_pin_falls_back(self):
+		item, bom = self.pack_item()
+		small = self.make_work_order(qty=10, item=item, bom=bom)
+		roomy = self.make_work_order(qty=48, item=item, bom=bom)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(item=item, packs=1), run_job=False)  # 24 Nos
+		code = reply["carton_code"]
+		with self.assertRaisesRegex(
+			frappe.ValidationError, f"Work Order {small} has 10 left; the carton needs 24"
+		):
+			pin_work_order(code, small)
+		# A pin that has lost its room by posting time falls back to the picker.
+		pin_work_order(code, roomy)
+		frappe.db.set_value("Work Order", roomy, "produced_qty", 40)
+		frappe.db.set_value("Work Order", small, "qty", 30)
+		self.assertEqual(post_carton(code), "Posted")
+		self.assertEqual(self.carton(code).work_order, small)
+
+	# -- concurrency: a stale snapshot of the Work Order -------------------------------------
+
+	def test_a_carton_that_saw_the_work_order_before_another_carton_committed_retries(self):
+		# Work Order for 10 with a 10% allowance and 9 made; two cartons race for the 10th.
+		# The second carton's transaction read the Work Order before the first committed; it must
+		# not trust that view (REPEATABLE READ): it retries, and on the retry finds no room.
+		self.set_single("Manufacturing Settings", overproduction_percentage_for_work_order=10)
+		item = self.make_item("PSP-BOX", rate=2)
+		self.add_row(item)
+		order = self.make_work_order(qty=10, item=item, bom=self.make_bom(item, rm_qty=1))
+		made = frappe.get_doc(make_stock_entry(order, "Manufacture", 9))
+		made.insert()
+		made.submit()
+		self.enable_mode_a()
+		first, _calls = self.receive(self.payload(item=item), run_job=False)
+		second, _calls = self.receive(self.payload(item=item), run_job=False)
+		before = stock_posting.work_order_snapshot(order)
+		self.assertEqual(post_carton(first["carton_code"]), "Posted")
+		self.assertEqual(self.produced(order), 10)
+		# The second carton's view of the Work Order is the one from before the first committed.
+		with patch("ob_packstation.stock_posting.work_order_snapshot", return_value=before):
+			with patch("ob_packstation.stock_posting.pick_work_order", return_value=order):
+				with self.assertRaises(StaleWorkOrder) as raised:
+					post_carton(second["carton_code"])
+		self.assertTrue(frappe.db.is_deadlocked(raised.exception))
+		self.assertIsInstance(raised.exception, frappe.RetryBackgroundJobError)
+		code = second["carton_code"]
+		self.assertEqual(self.carton(code).stock_status, "Pending")  # untouched: the job retries
+		# The retry (a fresh transaction) sees the 10 made: the Work Order is Completed, so the
+		# 11th carton waits for a Work Order (Held) instead of overshooting.
+		self.assertEqual(frappe.db.get_value("Work Order", order, "status"), "Completed")
+		self.assertEqual(post_carton(code), "Held")
+		self.assertTrue(self.carton(code).stock_error.startswith("No Work Order"))
+		self.assertEqual(self.produced(order), 10)
+		self.assertEqual(len(self.manufacture_entries(order)), 2)
+
+	def test_deadlocks_and_lock_timeouts_are_handed_to_the_job_runner_for_a_retry(self):
+		self.make_work_order(qty=5)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
+			with patch("ob_packstation.stock_posting.make_manufacture", side_effect=error):
+				with self.assertRaises(frappe.RetryBackgroundJobError):
+					post_carton(code)
+			carton = self.carton(code)
+			self.assertEqual((carton.stock_status, carton.stock_attempts), ("Pending", 0))
+
+	# -- write-back and messages -------------------------------------------------------------
+
+	def test_a_mode_b_posting_clears_a_work_order_left_on_the_carton(self):
+		order = self.make_work_order(qty=5)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload())
+		code = reply["carton_code"]
+		self.assertEqual(self.carton(code).work_order, order)
+		self.entry_of(code).cancel()
+		self.enable(default_mode=RECEIVE)
+		self.assertEqual(repost_carton(code), "Posted")
+		carton = self.carton(code)
+		self.assertEqual((carton.stock_mode_used, carton.work_order), (RECEIVE, None))
+
+	def test_a_zero_cost_finished_good_names_its_raw_materials(self):
+		free = self.make_item("PSP-FREE")
+		entry = frappe.new_doc("Stock Entry")
+		entry.purpose = "Material Receipt"
+		entry.company = self.company
+		entry.append(
+			"items",
+			{
+				"item_code": free,
+				"t_warehouse": self.stores,
+				"qty": 10,
+				"basic_rate": 0,
+				"allow_zero_valuation_rate": 1,
+			},
+		)
+		entry.set_stock_entry_type()
+		entry.insert()
+		entry.submit()
+		item = self.make_item("PSP-ZERO-FG")
+		self.add_row(item)
+		bom = frappe.get_doc(
+			{
+				"doctype": "BOM",
+				"item": item,
+				"company": self.company,
+				"currency": frappe.db.get_value("Company", self.company, "default_currency"),
+				"quantity": 1,
+				"items": [{"item_code": free, "qty": 1, "rate": 0}],
+			}
+		)
+		bom.insert()
+		bom.submit()
+		self.make_work_order(qty=5, item=item, bom=bom.name)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(item=item))
+		carton = self.carton(reply["carton_code"])
+		self.assertEqual(carton.stock_status, "Failed")
+		self.assertEqual(
+			carton.stock_error,
+			f"Finished good {item} would be valued at zero: its raw materials have no valuation rate",
+		)
 
 	# -- drafts, cancel and repost -------------------------------------------------------
 
@@ -465,3 +646,57 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
 		)
 		self.assertIn(order, comment)
 		self.assertIn(manager, comment)
+
+
+class TestWorkOrderSnapshot(IntegrationTestCase):
+	"""lock_work_order against a real second connection: a Work Order row committed by another
+	connection after this transaction's snapshot is not trusted. Uses a throwaway raw row that
+	only this test commits and deletes."""
+
+	NAME = "PSP-SNAPSHOT-TEST"
+
+	def connect(self):
+		from frappe.database import get_db
+
+		conf = frappe.conf
+		other = get_db(
+			socket=conf.db_socket,
+			host=conf.db_host,
+			port=conf.db_port,
+			user=conf.db_user or conf.db_name,
+			password=conf.db_password,
+			cur_db_name=conf.db_name,
+		)
+		other.connect()
+		return other
+
+	def test_a_work_order_changed_by_another_connection_is_detected(self):
+		other = self.connect()
+		self.addCleanup(other.close)
+
+		def drop():
+			frappe.db.rollback()
+			other.sql("delete from `tabWork Order` where name = %s", self.NAME)
+			other.commit()
+
+		self.addCleanup(drop)
+		other.sql(
+			"insert into `tabWork Order` (name, docstatus, status, qty, produced_qty, modified) "
+			"values (%s, 1, 'In Process', 10, 9, '2026-01-01 00:00:00')",
+			self.NAME,
+		)
+		other.commit()
+		frappe.db.rollback()  # a fresh transaction, then fix its snapshot
+		self.assertEqual(stock_posting.work_order_snapshot(self.NAME).produced_qty, 9)
+		lock_work_order(self.NAME)  # unchanged since the snapshot: no error
+		frappe.db.rollback()
+		self.assertEqual(stock_posting.work_order_snapshot(self.NAME).produced_qty, 9)
+		other.sql(
+			"update `tabWork Order` set produced_qty = 10, modified = '2026-01-01 00:00:01' where name = %s",
+			self.NAME,
+		)
+		other.commit()
+		# The snapshot still says 9 (REPEATABLE READ); the locked row says 10.
+		self.assertEqual(stock_posting.work_order_snapshot(self.NAME).produced_qty, 9)
+		with self.assertRaises(StaleWorkOrder):
+			lock_work_order(self.NAME)
