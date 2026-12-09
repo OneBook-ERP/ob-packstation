@@ -147,7 +147,7 @@ def is_whole(value) -> bool:
 	return abs(flt(value) - round(flt(value))) < 1e-9
 
 
-# -- posting (Mode B: one Material Receipt per carton) ---------------------------------------
+# -- posting -------------------------------------------------------------------------------
 
 NOT_APPLICABLE = "Not Applicable"
 PENDING = "Pending"
@@ -157,6 +157,10 @@ FAILED = "Failed"
 HELD = "Held"
 CANCELLED = "Cancelled"
 REPOSTABLE = (FAILED, HELD, CANCELLED)
+# A manager may pin a Work Order on a carton that has no Stock Entry yet.
+PINNABLE = (PENDING, HELD, FAILED, CANCELLED)
+OPEN_WORK_ORDER = ("Not Started", "In Process")
+RECEIVE_IF_NO_WORK_ORDER = "Receive as finished goods"
 # Pack Station fields that override the site defaults for the station's default item.
 DEFAULT_ITEM_OVERRIDES = ("production_mode", "stock_basis", "allow_zero_valuation_rate")
 POSTING_JOB = "ob_packstation.stock_posting.post_carton"
@@ -278,7 +282,7 @@ def post_carton(code: str) -> str | None:
 	frappe.db.savepoint(SAVEPOINT)
 	try:
 		with run_as(settings.posting_user or "Administrator"):
-			values = make_receipt(carton, settings)
+			values = make_entry(carton, settings)
 		values["stock_attempts"] = attempts
 		save_carton(carton, values)
 		return carton.stock_status
@@ -310,18 +314,16 @@ def run_as(user: str):
 		frappe.local.form_dict = form_dict
 
 
-def make_receipt(carton, settings) -> dict:
-	"""Create (and with auto_submit, submit) the Material Receipt; the Carton values to store."""
-	station = frappe.db.get_value(
-		"Pack Station",
-		carton.station,
-		["name", "station_code", "item", "target_warehouse", *DEFAULT_ITEM_OVERRIDES],
-		as_dict=True,
-	)
+def make_entry(carton, settings) -> dict:
+	"""Create (and with auto_submit, submit) the carton's Stock Entry; the Carton values to store.
+
+	Complete Work Order makes a Manufacture entry against the pinned or oldest open Work Order.
+	Without one the carton is Held ("No Work Order") or, by if_no_work_order, received as Mode B.
+	A Held carton stays Held until a manager reposts it or pins a Work Order: the sweeper only
+	retries Pending and Failed cartons."""
+	station = get_station(carton.station)
 	row = station_row(carton, station)
 	mode = effective_mode(row, settings)
-	if mode != RECEIVE:
-		raise HoldCarton(_("Complete Work Order posting is not available yet"))
 	basis = effective_basis(row, settings)
 	validate_item_posting(carton.item, mode, basis)
 	item = frappe.db.get_value(
@@ -329,24 +331,213 @@ def make_receipt(carton, settings) -> dict:
 	)
 	if not cint(item.is_stock_item):
 		frappe.throw(_("Item {0} is not a stock item").format(carton.item))
-	warehouse = station.target_warehouse or settings.default_target_warehouse
+	posting = frappe._dict(
+		carton=carton,
+		settings=settings,
+		station=station,
+		basis=basis,
+		item=item,
+		allow_zero=cint(row.allow_zero_valuation_rate) if row else 0,
+		factor=1.0 if basis == CARTON else posting_conversion(carton.item, item, basis),
+		serial=carton.name if basis == CARTON and cint(item.has_serial_no) else None,
+	)
+	if mode == COMPLETE:
+		work_order = pick_work_order(carton)
+		if work_order:
+			return make_manufacture(posting, work_order)
+		if settings.get("if_no_work_order") != RECEIVE_IF_NO_WORK_ORDER:
+			company = carton_company(carton, station, settings)
+			raise HoldCarton(
+				_("No Work Order: no open Work Order for item {0}{1}").format(
+					carton.item, _(" in company {0}").format(company) if company else ""
+				)
+			)
+	return make_receipt(posting)
+
+
+def get_station(name):
+	return frappe.db.get_value(
+		"Pack Station",
+		name,
+		["name", "station_code", "item", "target_warehouse", *DEFAULT_ITEM_OVERRIDES],
+		as_dict=True,
+	)
+
+
+def receipt_warehouse(station, settings) -> str | None:
+	"""Mode B's target: the station's warehouse, else the site default."""
+	return (station.target_warehouse if station else None) or settings.default_target_warehouse
+
+
+def carton_company(carton, station=None, settings=None) -> str | None:
+	"""The company a carton belongs to: its own (written by an earlier posting), else the company of
+	the warehouse Mode B would receive it into; None when neither is known."""
+	if carton.get("company"):
+		return carton.company
+	settings = settings or get_settings()
+	if station is None and carton.get("station"):
+		station = get_station(carton.station)
+	warehouse = receipt_warehouse(station, settings)
+	return frappe.db.get_value("Warehouse", warehouse, "company") if warehouse else None
+
+
+def remarks(carton, station) -> str:
+	return _("Pack Station carton {0} from station {1}").format(
+		carton.name, station.station_code if station else carton.station
+	)
+
+
+# -- Mode A: one Manufacture entry per carton against a Work Order ---------------------------
+
+
+def pick_work_order(carton) -> str | None:
+	"""The Work Order a carton completes: its pinned one while that is open, else the oldest open
+	submitted Work Order for the item in the carton's company; None when there is none."""
+	company = carton_company(carton)
+	if carton.get("work_order") and not work_order_problem(carton.work_order, carton.item, company):
+		return carton.work_order
+	order = frappe.qb.DocType("Work Order")
+	query = (
+		frappe.qb.from_(order)
+		.select(order.name)
+		.where(
+			(order.docstatus == 1)
+			& (order.production_item == carton.item)
+			& (order.status.isin(OPEN_WORK_ORDER))
+			& (order.qty > order.produced_qty)
+			& (order.track_semi_finished_goods == 0)
+		)
+		.orderby(order.creation)
+		.orderby(order.name)
+		.limit(1)
+	)
+	if company:
+		query = query.where(order.company == company)
+	rows = query.run(pluck=True)
+	return rows[0] if rows else None
+
+
+def work_order_problem(name: str, item_code: str, company: str | None) -> str | None:
+	"""Why a carton of this item and company cannot complete this Work Order, or None."""
+	order = frappe.db.get_value(
+		"Work Order",
+		name,
+		[
+			"name",
+			"docstatus",
+			"production_item",
+			"company",
+			"status",
+			"qty",
+			"produced_qty",
+			"track_semi_finished_goods",
+		],
+		as_dict=True,
+	)
+	if not order:
+		return _("Work Order {0} not found").format(name)
+	if order.docstatus != 1:
+		return _("Work Order {0} is not submitted").format(name)
+	if order.production_item != item_code:
+		return _("Work Order {0} makes {1}, not the carton's item {2}").format(
+			name, order.production_item, item_code
+		)
+	if company and order.company != company:
+		return _("Work Order {0} belongs to company {1}, not the carton's company {2}").format(
+			name, order.company, company
+		)
+	if cint(order.track_semi_finished_goods):
+		return _("Work Order {0} tracks semi-finished goods through its Job Cards").format(name)
+	if order.status not in OPEN_WORK_ORDER or flt(order.qty) <= flt(order.produced_qty):
+		return _("Work Order {0} is not open: it is {1} with {2} of {3} made").format(
+			name, order.status, flt(order.produced_qty), flt(order.qty)
+		)
+	return None
+
+
+def make_manufacture(posting, work_order: str) -> dict:
+	"""Complete part of the Work Order with ERPNext's own builder: raw materials follow the Work
+	Order (backflush from the source or WIP warehouse, or what was transferred), the finished good
+	goes to its FG warehouse, and ERPNext's own checks (stock, over-production allowance, job
+	cards) decide. The quantity is the carton's worth in stock UOM."""
+	from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
+
+	carton = posting.carton
+	# Cartons of one Work Order post one at a time, so each sees what the last one produced.
+	frappe.db.get_value("Work Order", work_order, "name", for_update=True)
+	qty = flt(stock_quantity(carton, posting.basis) * posting.factor)
+	entry = frappe.get_doc(make_stock_entry(work_order, "Manufacture", qty))
+	entry.remarks = remarks(carton, posting.station)
+	finished = finished_row(entry, carton.item)
+	if posting.serial:
+		# The carton code becomes the Serial No, as in Mode B: ERPNext makes the bundle on submit.
+		finished.serial_no = posting.serial
+		finished.use_serial_batch_fields = 1
+	finished.allow_zero_valuation_rate = 0
+	entry.insert()
+	finished = finished_row(entry, carton.item)
+	finish_entry(entry, finished, posting)
+	values = posted_values(entry, COMPLETE)
+	values.update(work_order=work_order, warehouse=finished.t_warehouse, company=entry.company)
+	return values
+
+
+def finished_row(entry, item_code):
+	rows = [row for row in entry.items if row.is_finished_item and row.item_code == item_code]
+	if len(rows) != 1:
+		frappe.throw(
+			_("Work Order {0} gives {1} finished good rows for {2}; expected one").format(
+				entry.work_order, len(rows), item_code
+			)
+		)
+	return rows[0]
+
+
+def finish_entry(entry, row, posting):
+	"""Refuse a made-up cost, then submit (auto_submit). ERPNext resolved the rate on insert; the
+	row is ticked only when that rate is zero and the item may post at zero, so a rated item never
+	posts at zero (ticked, ERPNext would skip the rate lookup)."""
+	if not flt(row.basic_rate):
+		if not posting.allow_zero:
+			frappe.throw(_("Item has no valuation rate: {0}").format(posting.carton.item))
+		row.allow_zero_valuation_rate = 1
+		entry.save()
+	if cint(posting.settings.auto_submit):
+		entry.submit()
+
+
+def posted_values(entry, mode) -> dict:
+	posted = entry.docstatus == 1
+	return {
+		"stock_status": POSTED if posted else DRAFT,
+		"stock_entry": entry.name,
+		"stock_mode_used": mode,
+		"stock_error": None,
+		"stock_posted_at": now_datetime() if posted else None,
+	}
+
+
+# -- Mode B: one Material Receipt per carton -----------------------------------------------------
+
+
+def make_receipt(posting) -> dict:
+	"""Receive the carton into the station's (or the site's) target warehouse."""
+	carton, settings, station, item = posting.carton, posting.settings, posting.station, posting.item
+	warehouse = receipt_warehouse(station, settings)
 	if not warehouse:
 		frappe.throw(
 			_("No target warehouse: set one on Pack Station {0} or in Pack Station Settings").format(
-				station.name
+				station.name if station else carton.station
 			)
 		)
 	company = frappe.db.get_value("Warehouse", warehouse, "company")
-	allow_zero = cint(row.allow_zero_valuation_rate) if row else 0
-	uom, factor = (
-		(item.stock_uom, 1.0) if basis == CARTON else (basis, posting_conversion(carton.item, item, basis))
-	)
+	basis, factor, serial = posting.basis, posting.factor, posting.serial
+	uom = item.stock_uom if basis == CARTON else basis
 	qty = stock_quantity(carton, basis)
-	serial = carton.name if basis == CARTON and cint(item.has_serial_no) else None
 	entry = frappe.new_doc("Stock Entry")
 	entry.purpose = "Material Receipt"
 	entry.company = company
-	entry.remarks = _("Pack Station carton {0} from station {1}").format(carton.name, station.station_code)
+	entry.remarks = remarks(carton, station)
 	entry.append(
 		"items",
 		{
@@ -357,8 +548,7 @@ def make_receipt(carton, settings) -> dict:
 			"stock_uom": item.stock_uom,
 			"conversion_factor": factor,
 			"transfer_qty": qty * factor,
-			# Ticked below only when the item really has no rate: ticked, ERPNext skips the rate
-			# lookup and would post a rated item at zero.
+			# Ticked by finish_entry only when the item really has no rate.
 			"allow_zero_valuation_rate": 0,
 			# The carton code becomes the Serial No: ERPNext makes the Serial and Batch Bundle,
 			# and the Serial No itself, from these fields when the entry is submitted.
@@ -368,23 +558,10 @@ def make_receipt(carton, settings) -> dict:
 	)
 	entry.set_stock_entry_type()
 	entry.insert()
-	if not flt(entry.items[0].basic_rate):
-		if not allow_zero:
-			frappe.throw(_("Item has no valuation rate: {0}").format(carton.item))
-		entry.items[0].allow_zero_valuation_rate = 1
-		entry.save()
-	if cint(settings.auto_submit):
-		entry.submit()
-	posted = entry.docstatus == 1
-	return {
-		"stock_status": POSTED if posted else DRAFT,
-		"stock_entry": entry.name,
-		"stock_mode_used": mode,
-		"stock_error": None,
-		"stock_posted_at": now_datetime() if posted else None,
-		"warehouse": warehouse,
-		"company": company,
-	}
+	finish_entry(entry, entry.items[0], posting)
+	values = posted_values(entry, RECEIVE)
+	values.update(warehouse=warehouse, company=company)
+	return values
 
 
 def station_row(carton, station):
@@ -469,6 +646,52 @@ def repost_carton(code: str) -> str:
 		"Info", _("Reposted by {0} (was {1})").format(frappe.session.user, state.stock_status)
 	)
 	return post_carton(code)
+
+
+@frappe.whitelist(methods=["POST"])
+def pin_work_order(carton: str, work_order: str) -> str:
+	"""Pin the Work Order a carton completes (Pack Station Manager); the carton's stock status.
+
+	Only before the carton has a Stock Entry (Pending, Held, Failed or Cancelled), and only an
+	open submitted Work Order for the carton's item and company. A Held carton goes back to
+	Pending and is queued; a Failed or Cancelled one uses the pin on its next retry or Repost."""
+	frappe.only_for("Pack Station Manager")
+	code = carton
+	state = frappe.db.get_value(
+		"Carton",
+		code,
+		["name", "status", "station", "item", "company", "stock_status", "stock_entry"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not state:
+		raise frappe.DoesNotExistError(_("Carton {0} not found").format(code))
+	if state.stock_status not in PINNABLE or state.stock_entry:
+		frappe.throw(
+			_(
+				"A Work Order can be pinned only on a Pending, Held, Failed or Cancelled carton; carton {0} is {1}"
+			).format(code, state.stock_status)
+		)
+	if state.status != "Closed":
+		frappe.throw(_("Carton {0} is {1}: it will not be posted").format(code, state.status))
+	problem = work_order_problem(work_order, state.item, carton_company(state))
+	if problem:
+		frappe.throw(problem)
+	values = {"work_order": work_order}
+	requeue = state.stock_status == HELD and posting_enabled()
+	if requeue:
+		values.update(stock_status=PENDING, stock_attempts=0, stock_error=None)
+	doc = frappe.get_doc("Carton", code)
+	save_carton(doc, values)
+	doc.add_comment(
+		"Info",
+		_("Work Order {0} pinned by {1} (carton was {2})").format(
+			work_order, frappe.session.user, state.stock_status
+		),
+	)
+	if requeue:
+		after_commit(partial(start_job, code))
+	return doc.stock_status
 
 
 # -- Stock Entry events (hooks.doc_events) ---------------------------------------------------

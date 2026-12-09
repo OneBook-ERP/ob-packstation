@@ -24,7 +24,10 @@ ZERO_RATE_MESSAGE = "Item has no valuation rate"
 JOB = "ob_packstation.stock_posting.post_carton"
 
 
-class TestStockPosting(IntegrationTestCase):
+class PostingFixtures:
+	"""Site fixtures for stock posting tests: company warehouses, a serial item and station PSP1.
+	Everything is created inside the test transaction and rolled back."""
+
 	def setUp(self):
 		# Cleanups run last-in first-out: roll back first, then drop the cached singles and user.
 		for single in ("Pack Station Settings", "Stock Settings"):
@@ -194,6 +197,8 @@ class TestStockPosting(IntegrationTestCase):
 	def set_station_warehouse(self, warehouse):
 		frappe.db.set_value("Pack Station", self.station, "target_warehouse", warehouse)
 
+
+class TestStockPosting(PostingFixtures, IntegrationTestCase):
 	# -- posting ----------------------------------------------------------------
 
 	def test_receiving_a_carton_posts_one_material_receipt_with_the_carton_serial(self):
