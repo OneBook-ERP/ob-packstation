@@ -957,7 +957,7 @@ def pin_work_order(carton: str, work_order: str) -> str:
 	open submitted Work Order for the carton's item and company with room for the carton (see
 	pick_work_order; a pin that has lost its room by posting time falls back to the picker). A Held carton goes back to
 	Pending and is queued; a Failed or Cancelled one uses the pin on its next retry or Repost."""
-	frappe.only_for("Pack Station Manager")
+	frappe.only_for(MANAGER_ROLES)
 	with explain_retry(RETRY_MESSAGES["pin"]):
 		return pin(carton, work_order)
 
@@ -1107,7 +1107,7 @@ def enable_stock_tracking(item: str) -> dict:
 	otherwise the item becomes a stock item only and the reply says why. Changes go through the
 	Item document (ERPNext's own validation, version history); an item already tracked is left
 	untouched."""
-	frappe.only_for("Pack Station Manager")
+	frappe.only_for(MANAGER_ROLES)
 	doc = frappe.get_doc("Item", item, for_update=True)
 	bases = item_bases(doc.name, get_settings())
 	if not bases:
@@ -1301,6 +1301,67 @@ def post_existing_cartons(from_date=None, to_date=None, station=None) -> dict:
 		enqueue_posting(code)
 		queued += frappe.db.get_value("Carton", code, "stock_status") == PENDING
 	return {"queued": queued, "more": len(codes) > POST_EXISTING_LIMIT}
+
+
+# Cartons released by one "Repost all" call; the manager runs it again for the rest.
+REPOST_ALL_LIMIT = 200
+REPOST_ALL_STATUSES = (HELD, FAILED)
+
+
+@frappe.whitelist(methods=["POST"])
+def repost_all(stock_status=None, station=None, item=None, from_date=None, to_date=None) -> dict:
+	"""Repost every Held (or every Failed) carton matching the Posting Exceptions filters, at most
+	REPOST_ALL_LIMIT per call, oldest first (Pack Station Manager or System Manager).
+
+	For the morning after: cartons Held overnight because a Work Order ran out are released in one
+	action once the next Work Order is submitted (Held is never swept by itself). Each carton goes
+	through the same lock as Repost and is set Pending with 0 attempts, then queued after commit
+	(the job, or the sweeper if queueing fails, posts it). A carton with a Stock Entry is skipped,
+	and a carton already Pending is not selected again, so nothing is queued twice.
+	{"count": cartons requeued, "more": True when more cartons match}."""
+	from ob_packstation.reports import day_range
+
+	frappe.only_for(MANAGER_ROLES)
+	if not posting_enabled():
+		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
+	if stock_status not in REPOST_ALL_STATUSES:
+		frappe.throw(
+			_("Repost all takes Held or Failed cartons, not {0}").format(
+				frappe.bold(frappe.utils.escape_html(cstr(stock_status)) or _("(none)"))
+			)
+		)
+	filters = [["stock_status", "=", stock_status], ["stock_entry", "is", "not set"]]
+	if station:
+		if not frappe.db.exists("Pack Station", station):
+			frappe.throw(
+				_("Pack Station {0} not found").format(frappe.bold(frappe.utils.escape_html(station)))
+			)
+		filters.append(["station", "=", station])
+	if item:
+		filters.append(["item", "=", item])
+	if from_date or to_date:
+		start, end = day_range(frappe._dict(from_date=from_date, to_date=to_date), default_days=30)
+		filters += [["closed_at", ">=", start], ["closed_at", "<", end]]
+	codes = frappe.get_all(
+		"Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=REPOST_ALL_LIMIT + 1
+	)
+	with explain_retry(RETRY_MESSAGES["post"]):
+		count = sum(requeue(code) for code in codes[:REPOST_ALL_LIMIT])
+	return {"count": count, "more": len(codes) > REPOST_ALL_LIMIT}
+
+
+def requeue(code: str) -> bool:
+	"""Set one Held or Failed carton without an entry Pending (attempts 0) and queue it after
+	commit; False when it no longer qualifies."""
+	state, carton = lock_carton(code)
+	if not state or state.stock_status not in REPOST_ALL_STATUSES or state.stock_entry:
+		return False
+	record(code, {"stock_status": PENDING, "stock_attempts": 0})
+	carton.add_comment(
+		"Info", _("Reposted with Repost all by {0} (was {1})").format(frappe.session.user, state.stock_status)
+	)
+	after_commit(partial(start_job, code))
+	return True
 
 
 def posting_summary(carton=None) -> dict:

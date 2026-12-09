@@ -61,7 +61,9 @@ def range_conditions(start, end) -> list:
 def choice(filters, field: str, allowed) -> str | None:
 	value = filters.get(field)
 	if value and value not in allowed:
-		frappe.throw(_("{0} is not a valid {1}").format(value, frappe.unscrub(field)))
+		frappe.throw(
+			_("{0} is not a valid {1}").format(frappe.utils.escape_html(value), frappe.unscrub(field))
+		)
 	return value or None
 
 

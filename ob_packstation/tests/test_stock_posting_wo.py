@@ -652,6 +652,19 @@ class TestWorkOrderPosting(WorkOrderFixtures, IntegrationTestCase):
 		self.assertIn(order, comment)
 		self.assertIn(manager, comment)
 
+	def test_a_system_manager_without_the_pack_station_role_can_pin(self):
+		order = self.make_work_order(qty=5)
+		self.enable_mode_a()
+		reply, _calls = self.receive(self.payload(), run_job=False)
+		code = reply["carton_code"]
+		system_manager = self.make_user("psp-sysmgr@example.com")
+		frappe.get_doc("User", system_manager).add_roles("System Manager")
+		self.assertNotIn("Pack Station Manager", frappe.get_roles(system_manager))
+		frappe.set_user(system_manager)
+		self.assertEqual(pin_work_order(code, order), "Pending")
+		frappe.set_user("Administrator")
+		self.assertEqual(self.carton(code).work_order, order)
+
 	def test_a_pin_on_a_carton_that_changed_since_the_snapshot_asks_to_pin_again(self):
 		order = self.make_work_order(qty=5)
 		self.enable_mode_a()

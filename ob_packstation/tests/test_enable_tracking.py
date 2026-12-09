@@ -241,6 +241,17 @@ class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
 		frappe.set_user("Administrator")
 		self.assertEqual(self.tracking(item), (1, 1))
 
+	def test_a_system_manager_without_the_pack_station_role_enables_tracking(self):
+		item = self.make_plain_item("PSP-SYSMGR")
+		self.add_row(item)
+		system_manager = self.make_user("psp-sysmgr@example.com")
+		frappe.get_doc("User", system_manager).add_roles("System Manager")
+		self.assertNotIn("Pack Station Manager", frappe.get_roles(system_manager))
+		frappe.set_user(system_manager)
+		enable_stock_tracking(item)
+		frappe.set_user("Administrator")
+		self.assertEqual(self.tracking(item), (1, 1))
+
 	# -- activate_serial_batch_setting -------------------------------------------------------
 
 	def test_the_stock_settings_switch_needs_a_confirmation(self):

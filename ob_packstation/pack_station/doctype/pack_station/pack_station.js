@@ -1,8 +1,13 @@
 // "Enable stock tracking" for the station's default item (form button) and for each listed item
-// (the button in its row). The server decides what may change and refuses items with history.
+// (the button in its row), for Pack Station Managers and System Managers only, as on the server.
+// The server decides what may change and refuses items with history.
+const TRACKING_ROLES = ["Pack Station Manager", "System Manager"];
+
 frappe.ui.form.on("Pack Station", {
 	refresh(frm) {
-		if (frm.is_new() || !frm.doc.item) return;
+		const allowed = frappe.user.has_role(TRACKING_ROLES);
+		frm.fields_dict.items.grid.update_docfield_property("enable_stock_tracking", "hidden", allowed ? 0 : 1);
+		if (!allowed || frm.is_new() || !frm.doc.item) return;
 		frm.add_custom_button(
 			__("Enable stock tracking"),
 			() => {
