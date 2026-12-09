@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 20:00:00.000000",
+ "modified": "2026-12-09 22:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -208,7 +208,8 @@
    "fieldname": "closed_at",
    "fieldtype": "Datetime",
    "label": "Closed At",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "received_at",

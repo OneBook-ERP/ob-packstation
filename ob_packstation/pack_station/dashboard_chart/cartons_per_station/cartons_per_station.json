@@ -1,0 +1,38 @@
+{
+ "chart_name": "Cartons per Station",
+ "chart_type": "Group By",
+ "color": "#5E64FF",
+ "creation": "2026-12-09 22:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Dashboard Chart",
+ "document_type": "Carton",
+ "dynamic_filters_json": "[]",
+ "empty_state_message": "Closed cartons per station over the last 30 days.",
+ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
+ "group_by_based_on": "station",
+ "group_by_type": "Count",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "modified": "2026-12-09 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Pack Station",
+ "name": "Cartons per Station",
+ "number_of_groups": 0,
+ "owner": "Administrator",
+ "roles": [
+  {
+   "role": "Pack Station Manager"
+  },
+  {
+   "role": "Pack Station User"
+  },
+  {
+   "role": "System Manager"
+  }
+ ],
+ "timeseries": 0,
+ "type": "Bar",
+ "use_report_chart": 0,
+ "y_axis": []
+}
