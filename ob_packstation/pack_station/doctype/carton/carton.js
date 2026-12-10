@@ -11,6 +11,7 @@
 		Failed: "red",
 		Held: "orange",
 		Cancelled: "gray",
+		"Awaiting Shift Close": "blue",
 	};
 	const esc = (value) => frappe.utils.escape_html(value == null ? "" : String(value));
 

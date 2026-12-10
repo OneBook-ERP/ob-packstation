@@ -6,9 +6,21 @@ from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import get_datetime, get_time
+from frappe.exceptions import DuplicateEntryError, UniqueValidationError
+from frappe.utils import flt, get_datetime, get_time, getdate, now_datetime
 
-from ob_packstation.stock_posting import get_settings
+from ob_packstation.stock_posting import (
+	HELD,
+	SHIFT_CLOSE,
+	HoldCarton,
+	effective_mode,
+	error_text,
+	get_settings,
+	get_station,
+	is_retryable,
+	record,
+	station_row,
+)
 
 DAY_SECONDS = 24 * 3600
 DEFAULT_IO_RATIO = 1.15
@@ -98,3 +110,281 @@ def get_io_ratio(item: str) -> float:
 
 def get_scrap_item() -> str:
 	return apply_defaults(get_settings()).scrap_item
+
+
+# -- Shift Run: assignment of cartons and live totals ---------------------------------------------
+
+RUN = "Shift Run"
+OPEN = "Open"
+AWAITING = "Awaiting Shift Close"
+SAVEPOINT = "ob_packstation_shift_run"
+KG_PRECISION = 3
+
+
+def run_key(line: str, shift: str, shift_date) -> str:
+	"""The database keeps one run per key (a unique column): this is what makes concurrent
+	assignments safe."""
+	return f"{line}|{shift}|{getdate(shift_date)}"
+
+
+def find_run(key: str):
+	"""The run with this key (name, status), read with a locking read.
+
+	A plain read at REPEATABLE READ shows the transaction's own snapshot, which cannot contain a run
+	another process committed after it started; a locking read sees the latest committed row (and
+	waits for a run another transaction is still inserting)."""
+	return frappe.db.get_value(RUN, {"run_key": key}, ["name", "status"], as_dict=True, for_update=True)
+
+
+def get_or_create_run(line: str, shift: str, shift_date):
+	"""(name, status) of the run for this line, shift and date, creating it when none exists.
+
+	Two processes may both find none and both insert: the unique run key refuses the second insert, and
+	the loser takes the run the winner created (a locking re-read, see find_run)."""
+	key = run_key(line, shift, shift_date)
+	row = find_run(key)
+	if row:
+		return row
+	frappe.db.savepoint(SAVEPOINT)
+	try:
+		document = frappe.get_doc(
+			{"doctype": RUN, "line": line, "shift": shift, "shift_date": getdate(shift_date), "run_key": key}
+		).insert(ignore_permissions=True)
+	except (DuplicateEntryError, UniqueValidationError):
+		frappe.db.rollback(save_point=SAVEPOINT)
+		frappe.local.message_log = []
+		row = find_run(key)
+		if not row:
+			raise
+		return row
+	return frappe._dict(name=document.name, status=document.status)
+
+
+def line_of(carton) -> str:
+	station = frappe.db.get_value("Pack Station", carton.station, ["station_code", "workstation"], as_dict=True)
+	line = station.workstation if station else None
+	if not line:
+		frappe.throw(
+			_("Station {0} has no line: set its Workstation to use Shift Close").format(
+				(station and station.get("station_code")) or carton.station
+			)
+		)
+	return line
+
+
+def open_run_for_late_carton(line: str):
+	"""The line's run for the current shift when it is open (created when missing), else the line's
+	newest open run; None when the line has no open run."""
+	shift, shift_date = get_shift_for(now_datetime())
+	run = get_or_create_run(line, shift, shift_date)
+	if run.status == OPEN:
+		return run
+	rows = frappe.get_all(
+		RUN,
+		filters={"line": line, "status": OPEN},
+		fields=["name", "status"],
+		order_by="shift_date desc, creation desc",
+		limit=1,
+	)
+	return find_run_by_name(rows[0].name) if rows else None
+
+
+def find_run_by_name(name: str):
+	return frappe.db.get_value(RUN, name, ["name", "status"], as_dict=True, for_update=True)
+
+
+def assign_to_shift_run(carton) -> str:
+	"""Put a carton in the run of its line, shift and date; the run's name.
+
+	The run is the one for the shift the carton was closed in. When that run is no longer open
+	(the supervisor closed it) the carton is late: it goes to the line's current open run and is
+	flagged late_for_shift; it is never lost and the closed run is left untouched. Raises a
+	ValidationError when the station has no line, no shift covers the time, or the line has no open
+	run to take a late carton."""
+	line = line_of(carton)
+	shift, shift_date = get_shift_for(carton.closed_at)
+	run = get_or_create_run(line, shift, shift_date)
+	late = 0
+	if run.status != OPEN:
+		late = 1
+		run = open_run_for_late_carton(line)
+		if not run:
+			frappe.throw(
+				_("The {0} run of {1} for line {2} is closed and the line has no open run").format(
+					shift, shift_date, line
+				)
+			)
+	frappe.db.set_value(
+		"Carton", carton.name, {"shift_run": run.name, "late_for_shift": late}, update_modified=False
+	)
+	carton.shift_run, carton.late_for_shift = run.name, late
+	refresh_totals(run.name)
+	return run.name
+
+
+def balance(input_kg, kg_by_item: dict) -> dict:
+	"""Output, scrap, ratio and variance for an input and the weighed kg of each item.
+
+	Scrap is derived (input minus output); nothing is derived until an input is entered. The standard
+	ratio is the item standards weighted by output kg; the variance is the input above (below) what
+	the standard allows for the output, in kg and in percent of that allowance."""
+	output = flt(sum(kg_by_item.values()), KG_PRECISION)
+	standard = (
+		sum(kg * get_io_ratio(item) for item, kg in kg_by_item.items()) / output
+		if output
+		else get_io_ratio(None)
+	)
+	values = {
+		"output_kg": output,
+		"standard_ratio": flt(standard, KG_PRECISION),
+		"scrap_kg": 0,
+		"io_ratio": 0,
+		"variance_kg": 0,
+		"variance_pct": 0,
+	}
+	input_kg = flt(input_kg)
+	if input_kg > 0 and output > 0:
+		allowed = output * standard
+		values.update(
+			scrap_kg=flt(input_kg - output, KG_PRECISION),
+			io_ratio=flt(input_kg / output, KG_PRECISION),
+			variance_kg=flt(input_kg - allowed, KG_PRECISION),
+			variance_pct=flt((input_kg - allowed) / allowed * 100, 2),
+		)
+	return values
+
+
+def apply_balance(run):
+	"""Set the derived balance fields of a Shift Run document from its input kg and item rows."""
+	kg_by_item = {}
+	for row in run.get("items") or []:
+		kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
+	run.update(balance(run.get("input_kg"), kg_by_item))
+
+
+def carton_totals(run: str):
+	"""Per item and per operator totals of the run's closed cartons: (items, operators).
+
+	Locking reads, so cartons another process committed since this transaction began are counted
+	(see find_run)."""
+	items = frappe.db.sql(
+		"""select item, count(*) as cartons, coalesce(sum(qty), 0) as pieces,
+			coalesce(sum(total_weight_grams), 0) as grams
+		from `tabCarton` where shift_run = %s and status = 'Closed'
+		group by item order by item for update""",
+		run,
+		as_dict=True,
+	)
+	operators = frappe.db.sql(
+		"""select operator, count(*) as cartons, coalesce(sum(qty), 0) as pieces,
+			min(closed_at) as first_carton_at, max(closed_at) as last_carton_at
+		from `tabCarton` where shift_run = %s and status = 'Closed' and operator is not null
+		group by operator order by operator for update""",
+		run,
+		as_dict=True,
+	)
+	return items, operators
+
+
+def refresh_totals(run: str):
+	"""Recount the run from its cartons and store the totals, the item and operator rows and the
+	balance. Locks the run first, so concurrent receipts are counted one after the other.
+
+	Item rows keep what a close recorded on them (allocated input, Work Order, Job Card, Stock
+	Entry); a row whose item has no carton any more is zeroed, not removed."""
+	state = frappe.db.get_value(RUN, run, ["name", "input_kg"], as_dict=True, for_update=True)
+	if not state:
+		frappe.throw(_("Shift Run {0} not found").format(run))
+	items, operators = carton_totals(run)
+	rows = {
+		row.item: row.name
+		for row in frappe.db.sql(
+			"select name, item from `tabShift Run Item` where parent = %s for update", run, as_dict=True
+		)
+	}
+	for item in set(rows) - {row.item for row in items}:
+		frappe.db.set_value(
+			"Shift Run Item", rows[item], {"cartons": 0, "pieces": 0, "net_kg": 0}, update_modified=False
+		)
+	for row in items:
+		values = {"cartons": row.cartons, "pieces": row.pieces, "net_kg": flt(row.grams / 1000, KG_PRECISION)}
+		if row.item in rows:
+			frappe.db.set_value("Shift Run Item", rows[row.item], values, update_modified=False)
+		else:
+			add_child_row(run, "items", "Shift Run Item", {"item": row.item, **values})
+	frappe.db.delete("Shift Run Operator", {"parent": run})
+	for row in operators:
+		add_child_row(
+			run,
+			"operators",
+			"Shift Run Operator",
+			{
+				"operator": row.operator,
+				"employee": frappe.db.get_value("Pack Operator", row.operator, "employee"),
+				"cartons": row.cartons,
+				"pieces": row.pieces,
+				"first_carton_at": row.first_carton_at,
+				"last_carton_at": row.last_carton_at,
+			},
+		)
+	kg_by_item = {row.item: flt(row.grams / 1000, KG_PRECISION) for row in items}
+	values = {
+		"cartons": sum(row.cartons for row in items),
+		"pieces": sum(row.pieces for row in items),
+		**balance(state.input_kg, kg_by_item),
+	}
+	frappe.db.set_value(RUN, run, values)
+
+
+def add_child_row(run: str, fieldname: str, doctype: str, values: dict):
+	"""Insert a child row directly: the run document itself is not loaded, so a stale copy of it
+	(read before the lock) can never overwrite what another receipt stored."""
+	idx = (frappe.db.sql("select coalesce(max(idx), 0) from `tab%s` where parent = %%s" % doctype, run)[0][0]) + 1
+	frappe.get_doc(
+		{
+			"doctype": doctype,
+			"parent": run,
+			"parenttype": RUN,
+			"parentfield": fieldname,
+			"idx": idx,
+			**values,
+		}
+	).db_insert()
+
+
+def shift_close_values(carton) -> dict:
+	"""Assign a carton of a Shift Close station and give the Carton values to store: Awaiting Shift
+	Close with its run. A carton that cannot be assigned is Held (HoldCarton) with the reason."""
+	try:
+		run = assign_to_shift_run(carton)
+	except frappe.ValidationError as error:
+		raise HoldCarton(error_text(error)) from error
+	return {
+		"stock_status": AWAITING,
+		"stock_error": None,
+		"shift_run": run,
+		"late_for_shift": carton.late_for_shift,
+	}
+
+
+def receive_into_run(code: str) -> bool:
+	"""Called when a carton is received: a carton of a Shift Close station is assigned to its run
+	(True), anything else is left to the posting engine (False).
+
+	The carton is always kept: a carton that cannot be assigned is Held with the reason, never
+	refused. Deadlocks and lock timeouts are re-raised so the station's post is run again whole."""
+	settings = get_settings()
+	carton = frappe.get_doc("Carton", code)
+	if effective_mode(station_row(carton, get_station(carton.station)), settings) != SHIFT_CLOSE:
+		return False
+	frappe.db.savepoint(f"{SAVEPOINT}_receive")
+	try:
+		values = shift_close_values(carton)
+	except Exception as error:
+		if is_retryable(error):
+			raise
+		frappe.db.rollback(save_point=f"{SAVEPOINT}_receive")
+		frappe.local.message_log = []
+		values = {"stock_status": HELD, "stock_error": error_text(error), "shift_run": None, "late_for_shift": 0}
+	record(code, values)
+	return True

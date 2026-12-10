@@ -35,7 +35,9 @@ STOCK_FIELDS = [
 	"cancelled_stock_entry",
 ]
 # The only fields the posting job may change. A manager may pin the last three before posting.
-STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]
+# Set by the server when the carton joins a Shift Run (see ob_packstation.shift_run).
+SHIFT_FIELDS = ["shift_run", "late_for_shift"]
+STOCK_POSTING_FIELDS = [*STOCK_FIELDS, *SHIFT_FIELDS, "work_order", "warehouse", "company"]
 # Stock statuses with a Stock Entry behind them: the carton's stock context is fixed.
 POSTED_STATUSES = ("Draft", "Posted")
 
@@ -55,6 +57,14 @@ class Carton(Document):
 		self.stock_status = "Not Applicable"
 		for field in STOCK_FIELDS[1:]:
 			self.set(field, 0 if field == "stock_attempts" else None)
+
+	def on_update(self):
+		"""A carton voided (or restored) while it sits in a Shift Run changes that run's totals."""
+		before = self.get_doc_before_save()
+		if self.shift_run and before and before.status != self.status:
+			from ob_packstation.shift_run import refresh_totals
+
+			refresh_totals(self.shift_run)
 
 	def validate(self):
 		self.validate_quantity()
@@ -111,7 +121,7 @@ class Carton(Document):
 		if self.flags.stock_posting:
 			changed += self.changed_fields(before, self.data_fieldnames(), exclude=STOCK_POSTING_FIELDS)
 		else:
-			changed += self.changed_fields(before, STOCK_FIELDS)
+			changed += self.changed_fields(before, [*STOCK_FIELDS, *SHIFT_FIELDS])
 			if before.stock_entry or before.stock_status in POSTED_STATUSES:
 				changed += self.changed_fields(before, ["status", "work_order", "warehouse", "company"])
 		if changed:

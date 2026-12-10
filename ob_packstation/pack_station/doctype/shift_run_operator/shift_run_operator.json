@@ -1,0 +1,32 @@
+{
+ "doctype": "DocType",
+ "name": "Shift Run Operator",
+ "module": "Pack Station",
+ "creation": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-10 12:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "istable": 1,
+ "field_order": [
+  "operator",
+  "employee",
+  "cartons",
+  "pieces",
+  "first_carton_at",
+  "last_carton_at"
+ ],
+ "fields": [
+  {"fieldname": "operator", "fieldtype": "Link", "label": "Operator", "options": "Pack Operator", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "employee", "fieldtype": "Link", "label": "Employee", "options": "Employee", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "first_carton_at", "fieldtype": "Datetime", "label": "First Carton", "read_only": 1},
+  {"fieldname": "last_carton_at", "fieldtype": "Datetime", "label": "Last Carton", "read_only": 1, "description": "Time worked is derived from the first and last carton, not from logins"}
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

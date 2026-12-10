@@ -1,0 +1,36 @@
+{
+ "doctype": "DocType",
+ "name": "Shift Run Item",
+ "module": "Pack Station",
+ "creation": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-10 12:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "istable": 1,
+ "field_order": [
+  "item",
+  "cartons",
+  "pieces",
+  "net_kg",
+  "input_kg_allocated",
+  "work_order",
+  "job_card",
+  "stock_entry"
+ ],
+ "fields": [
+  {"fieldname": "item", "fieldtype": "Link", "label": "Item", "options": "Item", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "in_list_view": 1, "read_only": 1},
+  {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "in_list_view": 1, "read_only": 1, "description": "Derived from the pack count and items per pack"},
+  {"fieldname": "net_kg", "fieldtype": "Float", "label": "Output kg", "precision": "3", "in_list_view": 1, "read_only": 1, "description": "Weighed kg of the cartons"},
+  {"fieldname": "input_kg_allocated", "fieldtype": "Float", "label": "Input kg Allocated", "precision": "3", "in_list_view": 1},
+  {"fieldname": "work_order", "fieldtype": "Link", "label": "Work Order", "options": "Work Order", "read_only": 1, "no_copy": 1},
+  {"fieldname": "job_card", "fieldtype": "Link", "label": "Job Card", "options": "Job Card", "read_only": 1, "no_copy": 1},
+  {"fieldname": "stock_entry", "fieldtype": "Link", "label": "Stock Entry", "options": "Stock Entry", "read_only": 1, "no_copy": 1}
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -10,6 +10,7 @@ from frappe.utils import add_to_date, cint, cstr, flt, get_datetime, now_datetim
 
 RECEIVE = "Receive Finished Goods"
 COMPLETE = "Complete Work Order"
+SHIFT_CLOSE = "Shift Close"
 SITE_DEFAULT = "Use Site Default"
 CARTON = "Carton"
 
@@ -399,6 +400,11 @@ def make_entry(carton, settings) -> dict:
 	station = get_station(carton.station)
 	row = station_row(carton, station)
 	mode = effective_mode(row, settings)
+	if mode == SHIFT_CLOSE:
+		# Never posted one by one: the carton waits in its Shift Run, which posts at close.
+		from ob_packstation.shift_run import shift_close_values
+
+		return shift_close_values(carton)
 	basis = effective_basis(row, settings)
 	validate_item_posting(carton.item, mode, basis)
 	item = frappe.db.get_value(
