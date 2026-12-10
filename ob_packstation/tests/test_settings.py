@@ -130,7 +130,7 @@ class TestPackStationSettings(IntegrationTestCase):
 		self.assertEqual(settings.posting_user, "Administrator")
 		self.assertEqual(settings.max_attempts, 5)
 		self.assertFalse(settings.default_target_warehouse)
-		self.assertEqual(meta.get_field("default_mode").options.split("\n"), [RECEIVE, COMPLETE])
+		self.assertEqual(meta.get_field("default_mode").options.split("\n"), [RECEIVE, COMPLETE, "Shift Close"])
 		self.assertEqual(
 			meta.get_field("default_stock_basis").options.split("\n"), ["Carton", "Pack", "Piece"]
 		)
@@ -167,7 +167,7 @@ class TestPackStationSettings(IntegrationTestCase):
 	def test_station_item_has_mode_basis_and_zero_rate_overrides(self):
 		meta = frappe.get_meta("Pack Station Item")
 		self.assertEqual(
-			meta.get_field("production_mode").options.split("\n"), [SITE_DEFAULT, RECEIVE, COMPLETE]
+			meta.get_field("production_mode").options.split("\n"), [SITE_DEFAULT, RECEIVE, COMPLETE, "Shift Close"]
 		)
 		self.assertEqual(meta.get_field("production_mode").default, SITE_DEFAULT)
 		self.assertEqual(
@@ -224,7 +224,7 @@ class TestPackStationSettings(IntegrationTestCase):
 			self.assertTrue(meta.get_field(field).read_only, field)
 		self.assertEqual(
 			meta.get_field("stock_status").options.split("\n"),
-			["Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled"],
+			["Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled", "Awaiting Shift Close"],
 		)
 		self.assertEqual(meta.get_field("stock_status").default, "Not Applicable")
 		self.assertEqual(meta.get_field("stock_entry").options, "Stock Entry")

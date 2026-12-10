@@ -357,7 +357,7 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
 		meta = frappe.get_meta("Pack Station")
 		self.assertEqual(
 			meta.get_field("production_mode").options.split("\n"),
-			["Use Site Default", RECEIVE, "Complete Work Order"],
+			["Use Site Default", RECEIVE, "Complete Work Order", "Shift Close"],
 		)
 		self.assertEqual(
 			meta.get_field("stock_basis").options.split("\n"), ["Use Site Default", "Carton", "Pack", "Piece"]

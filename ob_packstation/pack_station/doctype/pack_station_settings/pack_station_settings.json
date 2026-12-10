@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-09 18:00:00.000000",
+ "modified": "2026-12-10 09:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -18,7 +18,13 @@
   "if_no_work_order",
   "posting_section",
   "posting_user",
-  "max_attempts"
+  "max_attempts",
+  "shift_section",
+  "shifts",
+  "default_io_ratio",
+  "item_standards",
+  "scrap_item",
+  "scrap_warehouse"
  ],
  "fields": [
   {
@@ -32,10 +38,10 @@
    "fieldname": "default_mode",
    "fieldtype": "Select",
    "label": "Default Mode",
-   "options": "Receive Finished Goods\nComplete Work Order",
+   "options": "Receive Finished Goods\nComplete Work Order\nShift Close",
    "default": "Receive Finished Goods",
    "reqd": 1,
-   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this."
+   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this. Shift Close: cartons wait on a Shift Run and post together when a supervisor closes the shift."
   },
   {
    "fieldname": "default_stock_basis",
@@ -94,6 +100,46 @@
    "default": "5",
    "non_negative": 1,
    "description": "Automatic retries of a failed posting before it waits for a manager's Repost."
+  },
+  {
+   "fieldname": "shift_section",
+   "fieldtype": "Section Break",
+   "label": "Shifts and Material Balance"
+  },
+  {
+   "fieldname": "shifts",
+   "fieldtype": "Table",
+   "label": "Shifts",
+   "options": "Pack Shift",
+   "description": "A shift may cross midnight (22:00 to 06:00); its date is the day it started. Shifts must not overlap."
+  },
+  {
+   "fieldname": "default_io_ratio",
+   "fieldtype": "Float",
+   "label": "Default Input to Output Ratio",
+   "default": "1.15",
+   "precision": "3",
+   "description": "Standard kg of foil in per kg of cartons out (1.15 means 1.15 to 1). At least 1."
+  },
+  {
+   "fieldname": "item_standards",
+   "fieldtype": "Table",
+   "label": "Item Standards",
+   "options": "Pack Item Standard",
+   "description": "Ratio override for an item"
+  },
+  {
+   "fieldname": "scrap_item",
+   "fieldtype": "Link",
+   "label": "Scrap Item",
+   "options": "Item",
+   "default": "Aluminium Scrap"
+  },
+  {
+   "fieldname": "scrap_warehouse",
+   "fieldtype": "Link",
+   "label": "Scrap Warehouse",
+   "options": "Warehouse"
   }
  ],
  "permissions": [

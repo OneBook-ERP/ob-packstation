@@ -1,0 +1,45 @@
+{
+ "doctype": "DocType",
+ "name": "Pack Shift",
+ "module": "Pack Station",
+ "creation": "2026-12-10 09:00:00.000000",
+ "modified": "2026-12-10 09:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "editable_grid": 1,
+ "istable": 1,
+ "field_order": [
+  "shift_name",
+  "from_time",
+  "to_time"
+ ],
+ "fields": [
+  {
+   "fieldname": "shift_name",
+   "fieldtype": "Data",
+   "label": "Shift",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "from_time",
+   "fieldtype": "Time",
+   "label": "From",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "to_time",
+   "fieldtype": "Time",
+   "label": "To",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "Earlier than From: the shift ends the next morning"
+  }
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

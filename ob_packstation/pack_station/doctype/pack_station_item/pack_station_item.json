@@ -3,7 +3,7 @@
  "name": "Pack Station Item",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-09 23:00:00.000000",
+ "modified": "2026-12-10 09:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -69,7 +69,7 @@
    "fieldname": "production_mode",
    "fieldtype": "Select",
    "label": "Production Mode",
-   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order",
+   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order\nShift Close",
    "default": "Use Site Default"
   },
   {
