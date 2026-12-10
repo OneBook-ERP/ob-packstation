@@ -446,3 +446,24 @@ def release_shift_held_cartons(station: str | None = None) -> dict:
 		carton.add_comment("Info", _("Assigned to shift run {0} by {1}").format(values["shift_run"], frappe.session.user))
 		released += 1
 	return {"released": released, "skipped": skipped, "still_held": still_held}
+
+
+# -- close (see ob_packstation.shift_close) ------------------------------------------------------
+
+
+@frappe.whitelist(methods=["POST"])
+def close_shift_run(name: str, input_kg: float, allocation: str | dict | None = None) -> dict:
+	"""Close an Open run with the shift's input kg of foil (Pack Station Manager) and queue its
+	posting; allocation ({item: kg} or its JSON) splits the input over the items, by default in
+	proportion to their output kg. {"name", "status": "Closed", "allocation"}."""
+	from ob_packstation.shift_close import close_action
+
+	return close_action(name, input_kg, allocation)
+
+
+@frappe.whitelist(methods=["POST"])
+def repost_shift_run(name: str) -> str:
+	"""Post a Failed run again (Pack Station Manager); it resumes where it stopped."""
+	from ob_packstation.shift_close import repost_action
+
+	return repost_action(name)

@@ -3,7 +3,7 @@
  "name": "Shift Run Item",
  "module": "Pack Station",
  "creation": "2026-12-10 12:00:00.000000",
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-10 15:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -17,6 +17,7 @@
   "input_kg_allocated",
   "work_order",
   "job_card",
+  "material_transfer",
   "stock_entry"
  ],
  "fields": [
@@ -27,6 +28,7 @@
   {"fieldname": "input_kg_allocated", "fieldtype": "Float", "label": "Input kg Allocated", "precision": "3", "in_list_view": 1},
   {"fieldname": "work_order", "fieldtype": "Link", "label": "Work Order", "options": "Work Order", "read_only": 1, "no_copy": 1},
   {"fieldname": "job_card", "fieldtype": "Link", "label": "Job Card", "options": "Job Card", "read_only": 1, "no_copy": 1},
+  {"fieldname": "material_transfer", "fieldtype": "Link", "label": "Material Transfer", "options": "Stock Entry", "read_only": 1, "no_copy": 1, "description": "The foil moved to the Work Order's WIP warehouse"},
   {"fieldname": "stock_entry", "fieldtype": "Link", "label": "Stock Entry", "options": "Stock Entry", "read_only": 1, "no_copy": 1}
  ],
  "permissions": [],

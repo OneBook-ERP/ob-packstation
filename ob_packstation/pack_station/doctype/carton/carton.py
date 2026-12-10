@@ -71,6 +71,7 @@ class Carton(Document):
 		self.validate_totals()
 		self.validate_sequences()
 		self.validate_unchanged()
+		self.validate_shift_run_open()
 
 	def validate_totals(self):
 		expected_total = sum(pack.weight_grams or 0 for pack in self.packs)
@@ -127,6 +128,19 @@ class Carton(Document):
 		if changed:
 			changed = list(dict.fromkeys(changed))
 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+
+	def validate_shift_run_open(self):
+		"""A carton counted in a closed Shift Run stays as it was posted: no void or restore."""
+		before = self.get_doc_before_save()
+		if not before or not self.shift_run or self.flags.stock_posting or before.status == self.status:
+			return
+		status = frappe.db.get_value("Shift Run", self.shift_run, "status")
+		if status and status != "Open":
+			frappe.throw(
+				_(
+					"Carton {0} is in Shift Run {1}, which is {2}: it can no longer be voided or restored"
+				).format(self.name, self.shift_run, status)
+			)
 
 	def changed_fields(self, before, fields, exclude=()):
 		return [

@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-10 09:00:00.000000",
+ "modified": "2026-12-10 15:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -24,7 +24,10 @@
   "default_io_ratio",
   "item_standards",
   "scrap_item",
-  "scrap_warehouse"
+  "scrap_warehouse",
+  "foil_warehouse",
+  "wip_warehouse",
+  "fg_warehouse"
  ],
  "fields": [
   {
@@ -140,6 +143,27 @@
    "fieldtype": "Link",
    "label": "Scrap Warehouse",
    "options": "Warehouse"
+  },
+  {
+   "fieldname": "foil_warehouse",
+   "fieldtype": "Link",
+   "label": "Foil Warehouse",
+   "options": "Warehouse",
+   "description": "Shift close takes the foil from here when the BOM row names no source warehouse"
+  },
+  {
+   "fieldname": "wip_warehouse",
+   "fieldtype": "Link",
+   "label": "Work In Progress Warehouse",
+   "options": "Warehouse",
+   "description": "Shift close moves the foil here for its Work Orders (else the company default)"
+  },
+  {
+   "fieldname": "fg_warehouse",
+   "fieldtype": "Link",
+   "label": "Finished Goods Warehouse",
+   "options": "Warehouse",
+   "description": "Shift close receives the cartons here when the BOM names no target warehouse (else the company default)"
   }
  ],
  "permissions": [
