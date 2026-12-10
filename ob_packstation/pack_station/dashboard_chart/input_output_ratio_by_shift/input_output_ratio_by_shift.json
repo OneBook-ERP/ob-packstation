@@ -1,0 +1,39 @@
+{
+ "aggregate_function_based_on": "io_ratio",
+ "chart_name": "Input Output Ratio by Shift",
+ "chart_type": "Group By",
+ "color": "#E24C4C",
+ "creation": "2026-12-10 21:30:00.000000",
+ "docstatus": 0,
+ "doctype": "Dashboard Chart",
+ "document_type": "Shift Run",
+ "dynamic_filters_json": "[]",
+ "empty_state_message": "Average input to output ratio (kg of foil in per kg of cartons out) of each shift over the last 31 days, closed runs only.",
+ "filters_json": "[[\"Shift Run\", \"status\", \"in\", [\"Closed\", \"Posting\", \"Posted\", \"Failed\"], false], [\"Shift Run\", \"io_ratio\", \">\", 0, false], [\"Shift Run\", \"shift_date\", \"Timespan\", \"last 30 days\", false]]",
+ "group_by_based_on": "shift",
+ "group_by_type": "Average",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "modified": "2026-12-10 21:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Pack Station",
+ "name": "Input Output Ratio by Shift",
+ "number_of_groups": 0,
+ "owner": "Administrator",
+ "roles": [
+  {
+   "role": "Pack Station Manager"
+  },
+  {
+   "role": "Pack Station User"
+  },
+  {
+   "role": "System Manager"
+  }
+ ],
+ "timeseries": 0,
+ "type": "Bar",
+ "use_report_chart": 0,
+ "y_axis": []
+}

@@ -38,10 +38,20 @@ CARDS = {
 	"Held No Work Order",
 	"Stations Online",
 	"Labels Skipped 30 Days",
+	"Open Shift Runs",
+	"Awaiting Shift Close",
+	"Scrap Percent Today",
 }
-CHARTS = {"Cartons per Day", "Cartons per Station", "Pieces per Item"}
-REPORTS = {"Carton Register", "Station Health", "Posting Exceptions", "Label Exceptions"}
+CHARTS = {"Cartons per Day", "Cartons per Station", "Pieces per Item", "Input Output Ratio by Shift"}
+REPORTS = {
+	"Carton Register",
+	"Station Health",
+	"Posting Exceptions",
+	"Label Exceptions",
+	"Material Balance",
+}
 SHORTCUTS = {
+	"Shift Run",
 	"Pack Station Settings",
 	"Pack Station",
 	"Carton",
@@ -171,12 +181,43 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		links = [row for row in sidebar.items if row.type == "Link"]
 		self.assertEqual((links[0].link_type, links[0].link_to), ("Workspace", WORKSPACE))
 		targets = {(row.link_type, row.link_to) for row in links}
-		for doctype in ("Carton", "Pack Station", "Pack Operator", "Pack Station Settings"):
+		for doctype in ("Carton", "Shift Run", "Pack Station", "Pack Operator", "Pack Station Settings"):
 			self.assertIn(("DocType", doctype), targets)
 		for report in REPORTS:
 			self.assertIn(("Report", report), targets)
 		for link_type, link_to in targets:
 			self.assertTrue(frappe.db.exists(link_type, link_to), link_to)
+
+	def test_the_shift_run_links_are_in_the_workspace_and_the_sidebar(self):
+		workspace = frappe.get_doc("Workspace", WORKSPACE)
+		self.assertIn("Shift Run", {row.link_to for row in workspace.shortcuts})
+		by_card = {}
+		card = None
+		for row in workspace.links:
+			if row.type == "Card Break":
+				card = row.label
+			else:
+				by_card.setdefault(card, set()).add((row.link_type, row.link_to))
+		self.assertIn(("Report", "Material Balance"), by_card["Reports"])
+		self.assertIn(("DocType", "Shift Run"), by_card["Pack Station"])
+		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
+		rows = {row.label: row for row in sidebar.items}
+		self.assertEqual((rows["Shift Runs"].link_type, rows["Shift Runs"].link_to), ("DocType", "Shift Run"))
+		self.assertEqual(rows["Material Balance"].link_to, "Material Balance")
+		# the report sits inside the Reports section, after its Section Break
+		labels = [row.label for row in sidebar.items]
+		self.assertGreater(labels.index("Material Balance"), labels.index("Reports"))
+		self.assertLess(labels.index("Material Balance"), labels.index("ERPNext"))
+
+	def test_no_sidebar_or_workspace_label_takes_a_doctype_url(self):
+		# Frappe routes /desk/<slug>: a sidebar item or workspace page named like a doctype's slug
+		# would open the doctype's list, not the report or page the item stands for.
+		slugs = {frappe.scrub(name).replace("_", "-") for name in frappe.get_all("DocType", pluck="name")}
+		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
+		for row in sidebar.items:
+			if row.link_type in ("Report", "Workspace"):
+				slug = frappe.scrub(row.link_to).replace("_", "-")
+				self.assertNotIn(slug, slugs, row.link_to)
 
 	def test_migrate_installed_the_dock_on_the_erpnext_rail(self):
 		dock = frappe.get_doc("Dock", "ob_packstation")
@@ -213,7 +254,7 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Workspace", "parent": WORKSPACE}), 3)
 		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Desktop Icon", "parent": ICON}), 3)
 		self.assertEqual(
-			frappe.db.count("Workspace Number Card", {"parenttype": "Workspace", "parent": WORKSPACE}), 7
+			frappe.db.count("Workspace Number Card", {"parenttype": "Workspace", "parent": WORKSPACE}), len(CARDS)
 		)
 
 
@@ -256,6 +297,7 @@ class TestRoleGates(IntegrationTestCase):
 		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
 		# settings, stations and operators are manager-only doctypes: their shortcuts are hidden
 		self.assertIn("Carton", shortcuts)
+		self.assertIn("Shift Run", shortcuts)
 		for manager_only in ("Pack Station Settings", "Pack Station", "Pack Operator"):
 			self.assertNotIn(manager_only, shortcuts)
 

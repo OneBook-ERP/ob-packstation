@@ -27,6 +27,10 @@ CARDS = {
 	"Labels Skipped 30 Days": "skipped",
 }
 CHARTS = ("Cartons per Day", "Cartons per Station", "Pieces per Item")
+# Shift close records live with tests/test_material_balance.py; they share the module's folders.
+SHIFT_CARDS = {"Open Shift Runs", "Awaiting Shift Close", "Scrap Percent Today"}
+SHIFT_CHARTS = {"Input Output Ratio by Shift"}
+SHIFT_REPORTS = {"Material Balance"}
 MODULE_PATH = os.path.join(os.path.dirname(reports.__file__), "pack_station")
 
 
@@ -164,14 +168,18 @@ class TestPackStationReports(IntegrationTestCase):
 			self.assertTrue(chart.is_standard and chart.is_public, name)
 			self.assertEqual(chart.module, "Pack Station", name)
 			self.assertEqual({row.role for row in chart.roles}, REPORT_ROLES, name)
-		self.assertEqual(frappe.db.count("Number Card", {"module": "Pack Station"}), len(CARDS))
-		self.assertEqual(frappe.db.count("Dashboard Chart", {"module": "Pack Station"}), len(CHARTS))
+		self.assertEqual(
+			frappe.db.count("Number Card", {"module": "Pack Station"}), len(CARDS) + len(SHIFT_CARDS)
+		)
+		self.assertEqual(
+			frappe.db.count("Dashboard Chart", {"module": "Pack Station"}), len(CHARTS) + len(SHIFT_CHARTS)
+		)
 
 	def test_importing_the_shipped_files_again_creates_no_duplicates(self):
 		for folder, doctype, names in (
-			("number_card", "Number Card", CARDS),
-			("dashboard_chart", "Dashboard Chart", CHARTS),
-			("report", "Report", REPORTS),
+			("number_card", "Number Card", set(CARDS) | SHIFT_CARDS),
+			("dashboard_chart", "Dashboard Chart", set(CHARTS) | SHIFT_CHARTS),
+			("report", "Report", set(REPORTS) | SHIFT_REPORTS),
 		):
 			files = sorted(os.listdir(os.path.join(MODULE_PATH, folder)))
 			shipped = [name for name in files if not name.startswith("_")]

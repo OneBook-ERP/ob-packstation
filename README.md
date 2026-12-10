@@ -122,9 +122,9 @@ A Work Order whose BOM has operations needs its Job Cards to report completed qu
 
 - The workspace is named **Packing** (`/desk/packing`): the name "Pack Station" would take the Pack Station list's URL.
 - **Apps-mode sites:** open it from the **Pack Station** entry on the ERPNext rail. **Icon-grid sites** (Desktop Settings set to desktop icons) also get a **Pack Station** desktop icon, imported on migrate, and may show a generated "Packing" icon too.
-- It shows seven number cards, three charts, shortcuts (a user sees only those they may read) and links to the reports, the Pack Station doctypes and ERPNext's Work Order, BOM, Stock Entry, Serial No and Item. The module sidebar has the same links.
-- **Number cards:** Cartons today; Pieces today; Cartons Waiting to Post (incl. drafts), which counts Pending and Draft; Failed postings; Held (no Work Order); Stations seen in the last 5 minutes; Labels skipped (30 days).
-- **Charts:** Cartons per Day (last month), Cartons per Station, and Pieces per Item (both over today and the 30 days before). All count Closed cartons only.
+- It shows ten number cards, four charts, shortcuts (a user sees only those they may read) and links to the reports, the Pack Station doctypes and ERPNext's Work Order, BOM, Stock Entry, Serial No and Item. The module sidebar has the same links.
+- **Number cards:** Cartons today; Pieces today; Cartons Waiting to Post (incl. drafts), which counts Pending and Draft; Failed postings; Held (no Work Order); Stations seen in the last 5 minutes; Labels skipped (30 days); Open Shift Runs; Awaiting Shift Close (cartons waiting for their run to close); Scrap Percent Today (scrap as a percent of input over the runs closed today, opens Material Balance).
+- **Charts:** Cartons per Day (last month), Cartons per Station, and Pieces per Item (both over today and the 30 days before). All count Closed cartons only. **Input Output Ratio by Shift** shows the average input to output ratio of each shift name over the last 31 days (closed runs only).
 - **Reports:**
   - **Carton Register:** cartons by closed date (default the last 7 days), station, item, operator, stock status and label status.
   - **Station Health:** one row per station with online (enabled and seen in the last 5 minutes), last seen, sync backlog, scale and printer state, software version, and cartons today.
@@ -132,9 +132,19 @@ A Work Order whose BOM has operations needs its Job Cards to report completed qu
     - **Repost** posts the carton again now.
     - **Cancel posting** asks for a reason, and makes a Failed, Held or Pending carton Cancelled. It never touches a Stock Entry: a carton that has one is refused ("cancel that entry in ERPNext instead"). Repost brings the carton back later.
   - **Repost all** (page button, managers): with Stock Status set to Held or Failed, it requeues every matching carton under the current station, item and date filters. Each carton is set Pending with 0 attempts and queued; the job posts it. It runs at most 200 cartons per click and says when more match. Cartons with a Stock Entry are skipped, and a carton already Pending is not queued again. This is the recovery action after a Work Order ran out overnight: submit the next Work Order, then Repost all Held. Nothing does this automatically: Held is never swept, and no Work Order event releases cartons.
+  - **Material Balance:** one row per item of each closed Shift Run (Closed, Posting, Posted or Failed, with an input kg): input, output, scrap, scrap % of input, input to output ratio, standard, variance, and a flag (red) when the ratio is above the standard. Filters: dates (default the last 7 days), line, shift, item. Scrap is input minus output, so it includes containers not yet packed and rejects.
   - **Label Exceptions:** skipped labels (default the last 31 days) with who skipped them and why.
   - Reports show at most 5000 rows and say so.
 - The Carton list shows the stock status as its indicator, and the label status.
+
+#### Shift close
+
+For stations whose posting mode is **Shift Close**, a carton is not posted when it is weighed. It joins the **Shift Run** of its line, shift and date (one run per line, shift and day, made on the first carton) and waits as **Awaiting Shift Close**. The **Shift Runs** list (`/desk/shift-run`) shows each run's cartons, pieces and live output kg.
+
+1. At the end of the shift the supervisor enters the **input kg** (foil put into the line) on the run and closes it. Input below the output, or zero, is refused.
+2. The close posts, in a background job and per item, ERPNext's own records with the true numbers: a Work Order, a Job Card with one time log per operator, the foil transfer, and one Manufacture entry that carries the scrap. A failed run is retried and resumes where it stopped; nothing is created twice.
+3. A carton that arrives after its run closed joins the line's open run and is flagged late.
+4. **Material Balance** (workspace and sidebar) reports input, output, scrap and ratio per shift and item.
 
 #### Post existing cartons
 

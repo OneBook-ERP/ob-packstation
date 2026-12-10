@@ -196,7 +196,9 @@ def close(name: str, input_kg, allocation=None) -> dict:
 		frappe.db.set_value(
 			"Shift Run Item", row.name, "input_kg_allocated", shares.get(row.item, 0), update_modified=False
 		)
-	frappe.db.set_value(RUN, name, {"input_kg": input_kg, "status": CLOSED, "error": None})
+	frappe.db.set_value(
+		RUN, name, {"input_kg": input_kg, "status": CLOSED, "closed_at": now_datetime(), "error": None}
+	)
 	refresh_totals(name)
 	frappe.get_doc(RUN, name).add_comment(
 		"Info", _("Closed by {0} with {1} kg input").format(frappe.session.user, fmt(input_kg))
