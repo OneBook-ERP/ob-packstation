@@ -20,11 +20,11 @@ MODULE_PATH = os.path.join(APP_PATH, "pack_station")
 # The workspace cannot be called "Pack Station": its URL would be /desk/pack-station, the Pack
 # Station list, and a workspace slug wins over a doctype slug in the desk router.
 WORKSPACE = "Packing"
-SIDEBAR = "Pack Station"
+SIDEBAR = "Packing"
 ICON = "Pack Station"
 FILES = {
 	"Workspace": os.path.join(MODULE_PATH, "workspace", "packing", "packing.json"),
-	"Sidebar": os.path.join(MODULE_PATH, "sidebar", "pack_station", "pack_station.json"),
+	"Sidebar": os.path.join(MODULE_PATH, "sidebar", "packing", "packing.json"),
 	"Dock": os.path.join(APP_PATH, "dock", "ob_packstation", "ob_packstation.json"),
 	"Desktop Icon": os.path.join(APP_PATH, "desktop_icon", "pack_station.json"),
 	"Print Format": os.path.join(MODULE_PATH, "print_format", "carton_label", "carton_label.json"),
@@ -79,18 +79,19 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		# Frappe no longer imports <app>/workspace_sidebar/ and nags apps that still ship one.
 		self.assertFalse(os.path.exists(os.path.join(APP_PATH, "workspace_sidebar")))
 
-	def test_number_cards_show_the_card_labels(self):
-		# the workspace shows a row's own label, so each row carries the card's current label
+	def test_number_card_rows_are_labelled_with_the_card_name(self):
+		# The desk finds the card a workspace block names by comparing the block's card name with the
+		# row's label, so a row labelled anything else (say "Cartons today") draws nothing at all.
 		workspace = frappe.get_doc("Workspace", WORKSPACE)
+		blocks = {
+			block["data"]["number_card_name"]
+			for block in json.loads(workspace.content)
+			if block["type"] == "number_card"
+		}
+		self.assertEqual(blocks, CARDS)
 		for row in workspace.number_cards:
 			with self.subTest(card=row.number_card_name):
-				self.assertEqual(row.label, frappe.db.get_value("Number Card", row.number_card_name, "label"))
-		self.assertEqual(
-			frappe.get_all(
-				"Number Card", filters={"label": "Cartons Waiting to Post (incl. drafts)"}, pluck="name"
-			),
-			["Cartons Waiting to Post"],
-		)
+				self.assertEqual(row.label, row.number_card_name)
 
 	def test_the_carton_list_does_not_repeat_the_carton_code(self):
 		# The carton code is the record name, which the list already shows as its ID column.
@@ -111,6 +112,12 @@ class TestShippedDeskFiles(IntegrationTestCase):
 	def test_the_workspace_name_does_not_take_a_doctype_url(self):
 		slugs = {frappe.scrub(name).replace("_", "-") for name in frappe.get_all("DocType", pluck="name")}
 		self.assertNotIn(WORKSPACE.lower().replace(" ", "-"), slugs)
+
+	def test_the_sidebar_name_does_not_take_a_doctype_url(self):
+		# Frappe puts the sidebar's slug in front of every link in it. If that slug is a doctype's,
+		# /desk/<slug>/carton is read as a record called "carton" of that doctype: "not found".
+		slugs = {frappe.scrub(name).replace("_", "-") for name in frappe.get_all("DocType", pluck="name")}
+		self.assertNotIn(SIDEBAR.lower().replace(" ", "-"), slugs)
 
 	def test_every_workspace_reference_exists(self):
 		workspace = frappe.get_doc("Workspace", WORKSPACE)

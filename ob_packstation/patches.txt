@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 ob_packstation.patches.set_carton_quantities
 ob_packstation.patches.create_roles
+ob_packstation.patches.rename_sidebar

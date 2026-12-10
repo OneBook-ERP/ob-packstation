@@ -185,37 +185,37 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-10 10:00:00.000000",
+ "modified": "2026-12-10 20:45:00.000000",
  "modified_by": "Administrator",
  "module": "Pack Station",
  "name": "Packing",
  "number_cards": [
   {
-   "label": "Cartons today",
+   "label": "Cartons Today",
    "number_card_name": "Cartons Today"
   },
   {
-   "label": "Pieces today",
+   "label": "Pieces Today",
    "number_card_name": "Pieces Today"
   },
   {
-   "label": "Cartons Waiting to Post (incl. drafts)",
+   "label": "Cartons Waiting to Post",
    "number_card_name": "Cartons Waiting to Post"
   },
   {
-   "label": "Failed postings",
+   "label": "Failed Postings",
    "number_card_name": "Failed Postings"
   },
   {
-   "label": "Held (no Work Order)",
+   "label": "Held No Work Order",
    "number_card_name": "Held No Work Order"
   },
   {
-   "label": "Stations seen in the last 5 minutes",
+   "label": "Stations Online",
    "number_card_name": "Stations Online"
   },
   {
-   "label": "Labels skipped (30 days)",
+   "label": "Labels Skipped 30 Days",
    "number_card_name": "Labels Skipped 30 Days"
   }
  ],
