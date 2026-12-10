@@ -196,9 +196,31 @@ class TestAllocation(IntegrationTestCase):
 		self.assertEqual(allocate(4.6, {"A": 3.0, "B": 1.0}), {"A": 3.45, "B": 1.15})
 
 	def test_the_rounding_remainder_goes_to_the_largest_item(self):
-		shares = allocate(2, {"A": 1.0, "B": 1.0, "C": 1.0001})
-		self.assertEqual(shares, {"A": 0.667, "B": 0.667, "C": 0.666})
-		self.assertAlmostEqual(sum(shares.values()), 2, places=9)
+		shares = allocate(3.002, {"A": 1.0, "B": 1.0, "C": 1.001})
+		self.assertEqual(shares, {"A": 1.0, "B": 1.0, "C": 1.002})
+		self.assertAlmostEqual(sum(shares.values()), 3.002, places=9)
+
+	def test_the_default_split_never_gives_an_item_less_than_its_output(self):
+		cases = [
+			(3.002, {"A": 1.0, "B": 1.0, "C": 1.0}),
+			(4.002, {"A": 1.0, "B": 1.0, "C": 1.0, "D": 1.0}),
+			(4.0, {"A": 1.0, "B": 1.0, "C": 1.0, "D": 1.0}),
+			(10.001, {"A": 3.333, "B": 3.333, "C": 3.334}),
+			(1150, {"A": 600.5, "B": 399.5}),
+			(7.777, {"A": 0.001, "B": 7.0, "C": 0.003}),
+		]
+		for input_kg, kg in cases:
+			shares = allocate(input_kg, kg)
+			self.assertAlmostEqual(sum(shares.values()), input_kg, places=9, msg=(input_kg, kg, shares))
+			for item, out in kg.items():
+				self.assertGreaterEqual(shares[item], out, (input_kg, kg, shares))
+
+	def test_an_allocation_below_an_items_output_is_refused(self):
+		kg = {"A": 10.0, "B": 10.0}
+		with self.assertRaisesRegex(frappe.ValidationError, "Item A gets 8 kg of input but packed 10 kg"):
+			allocate(22, kg, {"A": 8, "B": 14})
+		with self.assertRaisesRegex(frappe.ValidationError, "less than the output"):
+			allocate(19, kg)
 
 	def test_a_given_split_must_add_up_to_the_input(self):
 		kg = {"A": 3.0, "B": 1.0}
@@ -212,6 +234,8 @@ class TestAllocation(IntegrationTestCase):
 			allocate(5, kg, {"A": 5})
 		with self.assertRaisesRegex(frappe.ValidationError, "B must be more than 0"):
 			allocate(5, kg, {"A": 5, "B": 0})
+		with self.assertRaisesRegex(frappe.ValidationError, "Item B gets 0.5 kg of input but packed 1 kg"):
+			allocate(5, kg, {"A": 4.5, "B": 0.5})
 		with self.assertRaisesRegex(frappe.ValidationError, "not a valid allocation"):
 			allocate(5, kg, "[1, 2]")
 
@@ -602,25 +626,72 @@ class TestShiftClose(ShiftCloseFixtures, IntegrationTestCase):
 		queued.assert_called_once()
 		self.assertEqual(self.post(run), "Posted")
 
-	def test_two_items_packed_at_the_same_time_meet_erpnexts_overlap_check(self):
-		"""Documents ERPNext's rule: two Job Cards on one workstation (production capacity 1) may not
-		overlap in time. The run fails with ERPNext's message and nothing is lost; with the line's
-		capacity raised to the number of stations it posts."""
+	def two_items(self):
 		other = self.make_item("PSP-SERIAL-2", serial=1, rate=10)
 		self.add_row(other)
 		self.make_shift_bom(other, foil_qty=1.15)
+		return other
+
+	def logs_of(self, run, item=None):
+		card = frappe.get_doc("Job Card", self.row_of(run, item).job_card)
+		return sorted(
+			(log.employee, str(log.from_time), str(log.to_time), log.completed_qty) for log in card.time_logs
+		)
+
+	def test_one_operator_switching_items_gets_time_logs_that_do_not_overlap(self):
+		other = self.two_items()
+		first = self.operators[0]
+		run = self.run_name(self.carton_at("2026-12-09 07:00:00", first))
+		self.carton_at("2026-12-09 07:30:00", first)
+		self.carton_at("2026-12-09 08:00:00", first, item=other)
+		self.carton_at("2026-12-09 08:30:00", first, item=other)
+		self.carton_at("2026-12-09 09:00:00", first)
+		self.carton_at("2026-12-09 09:30:00", first)
+		self.assertEqual(frappe.db.get_value("Workstation", self.line, "production_capacity"), 1)
+		self.assertEqual(self.close_and_post(run, 6.9), "Posted", self.run_doc(run).error)
+		employee = self.employees[0]
+		# Each stretch of one item runs to the operator's first carton of the next item.
+		self.assertEqual(
+			self.logs_of(run),
+			[
+				(employee, "2026-12-09 07:00:00", "2026-12-09 08:00:00", 2),
+				(employee, "2026-12-09 09:00:00", "2026-12-09 09:30:00", 2),
+			],
+		)
+		self.assertEqual(
+			self.logs_of(run, other), [(employee, "2026-12-09 08:00:00", "2026-12-09 09:00:00", 2)]
+		)
+
+	def test_a_single_last_carton_gets_a_one_minute_log(self):
+		run = self.run_name(self.carton_at("2026-12-09 07:00:00"))
+		self.carton_at("2026-12-09 07:30:00", self.operators[1])
+		self.assertEqual(self.close_and_post(run, 2.3), "Posted")
+		self.assertIn((self.employees[1], "2026-12-09 07:30:00", "2026-12-09 07:31:00", 1), self.logs_of(run))
+
+	def test_two_items_at_once_over_the_line_capacity_are_refused_up_front(self):
+		other = self.two_items()
+		first, second = self.operators
+		run = self.run_name(self.carton_at("2026-12-09 07:00:00", first))
+		self.carton_at("2026-12-09 08:00:00", first)
+		self.carton_at("2026-12-09 07:30:00", second, item=other)
+		self.carton_at("2026-12-09 08:30:00", second, item=other)
+		self.assert_refused(
+			run,
+			f"Set Production Capacity of workstation {self.line} to at least 2",
+			input_kg=4.6,
+		)
+		self.assert_nothing_created(run, other)
+
+	def test_two_items_at_once_post_when_the_line_capacity_allows(self):
+		other = self.two_items()
 		first, second = self.operators
 		run = self.run_name(self.carton_at("2026-12-09 07:00:00", first))
 		self.carton_at("2026-12-09 08:00:00", first)
 		late_item = self.carton_at("2026-12-09 07:30:00", second, item=other)
-		self.close(run, 3.45)
-		self.assertEqual(self.post(run), "Failed")
-		self.assertIn("overlapping", self.run_doc(run).error)
-		self.assertEqual(self.carton(late_item).stock_status, AWAITING)
+		self.carton_at("2026-12-09 08:30:00", second, item=other)
 		frappe.db.set_value("Workstation", self.line, "production_capacity", 3)
 		frappe.clear_document_cache("Workstation", self.line)
-		repost_shift_run(run)
-		self.assertEqual(self.post(run), "Posted", self.run_doc(run).error)
+		self.assertEqual(self.close_and_post(run, 4.6), "Posted", self.run_doc(run).error)
 		self.assertEqual(self.carton(late_item).stock_status, "Posted")
 
 	def test_an_empty_allocation_means_the_default_split(self):
@@ -692,17 +763,218 @@ class TestShiftClose(ShiftCloseFixtures, IntegrationTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, f"Shift Run {run}, which is Closed"):
 			carton.save()
 
-	def test_the_input_of_a_closed_run_cannot_be_edited(self):
+	def test_a_closed_run_cannot_be_saved(self):
 		run, _codes = self.two_operator_run()
 		self.close(run, 4.6)
 		doc = self.run_doc(run)
 		doc.input_kg = 9
-		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: its input kg"):
+		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: it can no longer be changed"):
 			doc.save()
 		doc.reload()
 		doc.items[0].input_kg_allocated = 9
-		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: its input kg"):
+		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: it can no longer be changed"):
 			doc.save()
+		doc.reload()
+		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: it can no longer be changed"):
+			doc.save()  # even unchanged: a stale form would write its old item rows back
+
+	def test_a_stale_save_while_posting_is_refused_and_the_engine_goes_on(self):
+		run, _codes = self.two_operator_run()
+		self.close(run, 4.6)
+		with patch("ob_packstation.shift_close.make_transfer", side_effect=frappe.ValidationError("Later")):
+			self.post(run)
+		repost_shift_run(run)
+		stale = self.run_doc(run)  # the form opened now: rows without the transfer
+		# The job moves on without changing the run's modified (as when it records a document).
+		frappe.db.set_value("Shift Run", run, "status", "Posting", update_modified=False)
+		with self.assertRaisesRegex(frappe.ValidationError, "is Posting: it can no longer be changed"):
+			stale.save()
+		self.assertTrue(self.row_of(run).work_order)
+		self.assertEqual(self.post(run), "Posted")
+		self.assertEqual([len(names) for names in self.documents().values()], [1, 1, 1, 1])
+
+	def test_the_line_shift_and_date_of_a_run_are_fixed(self):
+		run, _codes = self.two_operator_run()
+		doc = self.run_doc(run)
+		doc.shift_date = "2026-12-01"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc.reload()
+		doc.line = self.make_line("PSP Line 9")
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc.reload()
+		doc.input_kg = 5  # an Open run still takes the supervisor's input
+		doc.save()
+
+	def test_an_item_with_no_weighed_output_is_refused(self):
+		run = self.run_name(self.carton_at("2026-12-09 07:00:00"))
+		self.carton_at("2026-12-09 07:10:00", item=None, kg_per_pack=0)
+		frappe.db.sql("update `tabCarton` set total_weight_grams = 0 where shift_run = %s", run)
+		self.assert_refused(run, f"Item {self.item} has no weighed output")
+
+	def test_an_allocation_below_an_items_output_creates_nothing(self):
+		other = self.two_items()
+		run = self.run_name(self.carton_at("2026-12-09 07:00:00", kg_per_pack=5))
+		self.carton_at("2026-12-09 10:00:00", item=other, kg_per_pack=5)
+		self.assert_refused(
+			run,
+			f"Item {self.item} gets 8 kg of input but packed 10 kg",
+			input_kg=22,
+			allocation=json.dumps({self.item: 8, other: 14}),
+		)
+		self.assert_nothing_created(run, other)
+
+	def test_a_bom_with_its_own_scrap_items_is_refused(self):
+		run, _codes = self.two_operator_run()
+		frappe.get_doc(
+			{
+				"doctype": "BOM Secondary Item",
+				"parent": self.shift_bom,
+				"parenttype": "BOM",
+				"parentfield": "secondary_items",
+				"secondary_item_type": "Scrap",
+				"item_code": self.scrap,
+				"qty": 0.1,
+				"stock_qty": 0.1,
+				"uom": "Kg",
+				"stock_uom": "Kg",
+				"conversion_factor": 1,
+			}
+		).db_insert()
+		self.assert_refused(run, f"BOM {self.shift_bom} of item {self.item} has its own secondary items")
+
+	def test_each_recorded_document_is_committed_before_the_next_step(self):
+		run, _codes = self.two_operator_run()
+		self.close(run, 4.6)
+		seen = []
+
+		def commit():
+			row = frappe.db.get_value(
+				"Shift Run Item", {"parent": run}, list(shift_close.STEPS), as_dict=True
+			)
+			seen.append(
+				(
+					frappe.db.get_value("Shift Run", run, "status"),
+					tuple(field for field in shift_close.STEPS if row[field]),
+				)
+			)
+
+		with (
+			patch("ob_packstation.shift_close.commit", side_effect=commit),
+			patch("ob_packstation.shift_close.rollback_transaction"),
+		):
+			self.assertEqual(post_shift_run(run), "Posted")
+		steps = shift_close.STEPS
+		self.assertEqual(
+			seen,
+			[
+				("Posting", ()),
+				("Posting", steps[:1]),
+				("Posting", steps[:2]),
+				("Posting", steps[:3]),
+				("Posting", steps),
+				("Posted", steps),
+			],
+		)
+
+	def test_fail_leaves_a_run_that_is_no_longer_posting_alone(self):
+		run, _codes = self.two_operator_run()
+		self.close_and_post(run, 4.6)
+		with patch("ob_packstation.shift_close.commit"):
+			self.assertEqual(shift_close.fail(run, "busy"), "Posted")
+		self.assertEqual((self.run_doc(run).status, self.run_doc(run).error), ("Posted", None))
+
+	# -- cancelling the shift's documents in ERPNext ------------------------------------------
+
+	def test_cancelling_the_manufacture_entry_puts_the_cartons_back_and_repost_rebuilds_it(self):
+		run, codes = self.two_operator_run()
+		self.close_and_post(run, 4.6)
+		row = self.row_of(run)
+		first = frappe.get_doc("Stock Entry", row.stock_entry)
+		first.cancel()
+		doc = self.run_doc(run)
+		self.assertEqual(doc.status, "Failed")
+		self.assertIn(f"Manufacture entry {first.name} was cancelled", doc.error)
+		self.assertIn("Repost", doc.error)
+		row = self.row_of(run)
+		self.assertFalse(row.stock_entry)
+		self.assertTrue(row.work_order and row.job_card and row.material_transfer)
+		for code in codes:
+			carton = self.carton(code)
+			self.assertEqual(
+				(carton.stock_status, carton.stock_entry, carton.cancelled_stock_entry, carton.shift_run),
+				(AWAITING, None, first.name, run),
+			)
+			self.assertFalse(carton.stock_posted_at)
+		self.assertEqual(self.bin_qty(self.item, self.fg), 0)
+		self.assertAlmostEqual(self.bin_qty(self.foil, self.wip), 4.6)
+		with self.assertRaisesRegex(frappe.ValidationError, f"Repost Shift Run {run}"):
+			amended = frappe.copy_doc(first)
+			amended.amended_from = first.name
+			amended.docstatus = 0
+			amended.insert()
+
+		repost_shift_run(run)
+		self.assertEqual(self.post(run), "Posted", self.run_doc(run).error)
+		made = self.documents()
+		self.assertEqual(made["work_orders"], [row.work_order])
+		self.assertEqual(made["job_cards"], [row.job_card])
+		self.assertEqual(made["transfers"], [row.material_transfer])
+		self.assertEqual(len(made["manufactures"]), 1)
+		second = self.row_of(run).stock_entry
+		self.assertNotEqual(second, first.name)
+		self.assertEqual(self.bin_qty(self.item, self.fg), 4)
+		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
+		for code in codes:
+			self.assertEqual(
+				(self.carton(code).stock_status, self.carton(code).stock_entry), ("Posted", second)
+			)
+			self.assertEqual(frappe.db.get_value("Serial No", code, "warehouse"), self.fg)
+
+	def test_cancelling_the_transfer_before_the_manufacture_and_repost_moves_the_foil_again(self):
+		run, codes = self.two_operator_run()
+		self.close(run, 4.6)
+		with patch(
+			"ob_packstation.shift_close.make_manufacture", side_effect=frappe.ValidationError("Later")
+		):
+			self.assertEqual(self.post(run), "Failed")
+		row = self.row_of(run)
+		frappe.get_doc("Stock Entry", row.material_transfer).cancel()
+		doc = self.run_doc(run)
+		self.assertEqual(doc.status, "Failed")
+		self.assertIn(f"Material Transfer {row.material_transfer} was cancelled", doc.error)
+		self.assertFalse(self.row_of(run).material_transfer)
+		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
+		repost_shift_run(run)
+		self.assertEqual(self.post(run), "Posted", self.run_doc(run).error)
+		made = self.documents()
+		self.assertEqual(made["work_orders"], [row.work_order])
+		self.assertEqual(made["job_cards"], [row.job_card])
+		self.assertEqual(len(made["transfers"]), 1)
+		self.assertNotEqual(made["transfers"][0], row.material_transfer)
+		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
+		self.assertEqual(self.carton(codes[0]).stock_status, "Posted")
+
+	def test_cancelling_a_transfer_already_consumed_is_refused(self):
+		run, _codes = self.two_operator_run()
+		self.close_and_post(run, 4.6)
+		row = self.row_of(run)
+		with self.assertRaisesRegex(
+			frappe.ValidationError, f"cancel Manufacture entry {row.stock_entry} first"
+		):
+			frappe.get_doc("Stock Entry", row.material_transfer).cancel()
+
+	def test_the_work_order_and_job_card_of_a_run_cannot_be_cancelled(self):
+		run, _codes = self.two_operator_run()
+		self.close(run, 4.6)
+		with patch("ob_packstation.shift_close.make_transfer", side_effect=frappe.ValidationError("Later")):
+			self.assertEqual(self.post(run), "Failed")
+		row = self.row_of(run)
+		with self.assertRaisesRegex(frappe.ValidationError, f"belongs to Shift Run {run}"):
+			frappe.get_doc("Job Card", row.job_card).cancel()
+		with self.assertRaisesRegex(frappe.ValidationError, f"belongs to Shift Run {run}"):
+			frappe.get_doc("Work Order", row.work_order).cancel()
 
 	def test_a_late_carton_logs_time_inside_the_run_shift(self):
 		"""A carton closed in an earlier shift but attached late to this run: its time log starts
@@ -713,4 +985,4 @@ class TestShiftClose(ShiftCloseFixtures, IntegrationTestCase):
 		self.assertEqual(self.close_and_post(run, 2.3), "Posted")
 		card = frappe.get_doc("Job Card", self.row_of(run).job_card)
 		logs = {log.employee: (str(log.from_time), str(log.to_time)) for log in card.time_logs}
-		self.assertEqual(logs[self.employees[1]], ("2026-12-09 14:00:00", "2026-12-09 14:00:00"))
+		self.assertEqual(logs[self.employees[1]], ("2026-12-09 14:00:00", "2026-12-09 14:01:00"))

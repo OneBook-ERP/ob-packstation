@@ -134,7 +134,7 @@ class Carton(Document):
 		before = self.get_doc_before_save()
 		if not before or not self.shift_run or self.flags.stock_posting or before.status == self.status:
 			return
-		status = frappe.db.get_value("Shift Run", self.shift_run, "status")
+		status = frappe.db.get_value("Shift Run", self.shift_run, "status", for_update=True)
 		if status and status != "Open":
 			frappe.throw(
 				_(

@@ -58,6 +58,8 @@ STEP = "ob_packstation_shift_close_step"
 RETRIES = 3
 JOB_TIMEOUT = 3600
 KG_UOMS = ("kg", "kgs", "kilogram", "kilograms")
+# The last stretch of an operator's time lasts at least this long (a single carton has time).
+LAST_LOG = timedelta(minutes=1)
 
 # The Shift Run values a step depends on, and its item rows'; see lock_run.
 RUN_STATE = ("name", "status", "line", "shift", "shift_date", "input_kg", "modified")
@@ -175,13 +177,18 @@ def close(name: str, input_kg, allocation=None) -> dict:
 	kg_by_item = {}
 	for row in rows:
 		kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
+	for item, kg in kg_by_item.items():
+		if flt(kg, KG_PRECISION) <= 0:
+			frappe.throw(_("Item {0} has no weighed output: its cartons weigh 0 kg").format(item))
 	shares = allocate(input_kg, kg_by_item, allocation)
 	problems = []
 	plans = []
+	logs = time_segments(run, run_cartons(name), settings)
 	for row in rows:
-		plan, found = item_plan(run, row, settings, allocated=shares[row.item])
+		plan, found = item_plan(run, row, settings, allocated=shares[row.item], segments=logs)
 		problems += found
 		plans.append(plan)
+	problems += capacity_problems(run, logs)
 	problems += foil_shortages(plans)
 	if problems:
 		frappe.throw("<br>".join(dict.fromkeys(problems)), title=_("Shift Run cannot be closed"))
@@ -242,24 +249,43 @@ def start_job(name: str) -> bool:
 
 
 def allocate(input_kg, kg_by_item: dict, allocation=None) -> dict:
-	"""The input kg split over the items: {item: kg}, adding up to input_kg exactly (3 decimals).
+	"""The input kg split over the items: {item: kg}, adding up to input_kg exactly (3 decimals),
+	never below an item's own output (that would book negative scrap for it).
 
-	Without an allocation the split follows the output kg of each item and the rounding remainder
-	goes to the item with the most output. A given allocation ({item: kg}, or its JSON) must name
-	every item of the run, each above 0, and add up to the input."""
+	Without an allocation every item gets its output kg plus a share of the scrap (input minus
+	output) in proportion to its output; the rounding remainder goes to the item with the most
+	output (a negative remainder is taken from the largest scrap shares, never below zero). A given
+	allocation ({item: kg}, or its JSON) must name every item of the run, each at least its output,
+	and add up to the input."""
 	input_kg = flt(input_kg, KG_PRECISION)
+	output = flt(sum(flt(kg) for kg in kg_by_item.values()), KG_PRECISION)
+	if input_kg < output:
+		frappe.throw(
+			_("Input {0} kg is less than the output {1} kg: scrap cannot be negative").format(
+				fmt(input_kg), fmt(output)
+			)
+		)
 	if isinstance(allocation, str) and allocation.strip() in ("", "{}", "null"):
 		allocation = None
 	if allocation not in (None, {}):
 		return given_allocation(input_kg, kg_by_item, allocation)
-	total = sum(flt(kg) for kg in kg_by_item.values())
-	if total > 0:
-		shares = {item: flt(input_kg * flt(kg) / total, KG_PRECISION) for item, kg in kg_by_item.items()}
+	scrap = flt(input_kg - output, KG_PRECISION)
+	if output > 0:
+		extra = {item: flt(scrap * flt(kg) / output, KG_PRECISION) for item, kg in kg_by_item.items()}
 	else:
-		shares = {item: flt(input_kg / len(kg_by_item), KG_PRECISION) for item in kg_by_item}
+		extra = {item: flt(scrap / len(kg_by_item), KG_PRECISION) for item in kg_by_item}
 	largest = max(kg_by_item, key=lambda item: flt(kg_by_item[item]))
-	shares[largest] = flt(shares[largest] + input_kg - sum(shares.values()), KG_PRECISION)
-	return shares
+	remainder = flt(scrap - sum(extra.values()), KG_PRECISION)
+	if remainder >= 0:
+		extra[largest] = flt(extra[largest] + remainder, KG_PRECISION)
+	else:
+		for item in sorted(extra, key=lambda item: -extra[item]):
+			take = min(extra[item], -remainder)
+			extra[item] = flt(extra[item] - take, KG_PRECISION)
+			remainder = flt(remainder + take, KG_PRECISION)
+			if not remainder:
+				break
+	return {item: flt(flt(kg) + extra[item], KG_PRECISION) for item, kg in kg_by_item.items()}
 
 
 def given_allocation(input_kg, kg_by_item: dict, allocation) -> dict:
@@ -281,6 +307,12 @@ def given_allocation(input_kg, kg_by_item: dict, allocation) -> dict:
 		shares[item] = flt(given[item], KG_PRECISION)
 		if shares[item] <= 0:
 			frappe.throw(_("The input kg for {0} must be more than 0").format(item))
+		if shares[item] < flt(kg_by_item[item], KG_PRECISION):
+			frappe.throw(
+				_(
+					"Item {0} gets {1} kg of input but packed {2} kg: give each item at least its output"
+				).format(item, fmt(shares[item]), fmt(kg_by_item[item]))
+			)
 	total = flt(sum(shares.values()), KG_PRECISION)
 	if total != input_kg:
 		frappe.throw(
@@ -296,7 +328,7 @@ def fmt(value) -> str:
 # -- what one item posts -------------------------------------------------------------------
 
 
-def item_plan(run, row, settings, allocated=None):
+def item_plan(run, row, settings, allocated=None, segments=None):
 	"""What the item's documents will hold, and every problem in the way: (plan, problems).
 
 	Quantities are in the item's stock UOM, as the per-carton engine posts the same cartons under
@@ -346,7 +378,12 @@ def item_plan(run, row, settings, allocated=None):
 				"replace the carton codes as serial numbers"
 			)
 		)
-	plan.operators = operator_logs(run, cartons, needs, settings, problems)
+	if segments is None:
+		segments = time_segments(run, run_cartons(run.name), settings)
+	plan.operators = operator_logs(row.item, cartons, needs, segments, problems)
+	if plan.operators and all(carton.operator for carton in cartons):
+		# The Work Order quantity is what the Job Card's logs add up to (ERPNext checks it exactly).
+		plan.qty = flt(sum(log.qty for log in plan.operators), 6)
 	problems += bom_problems(plan, run, row, settings)
 	plan.scrap_kg = flt(plan.allocated - plan.net_kg, KG_PRECISION)
 	if plan.scrap_kg > 0:
@@ -406,10 +443,24 @@ def shift_window(run, settings):
 	return None
 
 
-def operator_logs(run, cartons, needs, settings, problems):
-	"""One time log per operator: their first to last carton of the item, their quantity, their
-	Employee. Times are kept inside the run's shift: a late carton (closed in an earlier shift)
-	counts from this shift's start, so the log cannot overlap the earlier run's Job Card."""
+def run_cartons(run: str):
+	"""Every carton of the run (any item, waiting or posted by it), locked: the operators' time."""
+	return frappe.db.sql(
+		"""select name, item, operator, closed_at from `tabCarton`
+		where shift_run = %s and status = 'Closed' order by closed_at, name for update""",
+		run,
+		as_dict=True,
+	)
+
+
+def time_segments(run, cartons, settings):
+	"""The operators' time on the line, as stretches of one item that never overlap for an operator.
+
+	Each operator's cartons, by time, form stretches of consecutive cartons of one item; a stretch
+	runs from its first carton to the operator's first carton of the next stretch, the last one to
+	its last carton (at least LAST_LOG long, so a single carton has time). Times are kept inside the
+	run's shift: a late carton (closed in an earlier shift) counts from this shift's start, so no
+	log overlaps the earlier run's Job Cards."""
 	window = shift_window(run, settings)
 
 	def inside(moment):
@@ -418,34 +469,103 @@ def operator_logs(run, cartons, needs, settings, problems):
 			moment = min(max(moment, window[0]), window[1])
 		return moment
 
-	logs = {}
-	missing = 0
+	by_operator = {}
 	for carton in cartons:
-		if not carton.operator:
-			missing += 1
-			continue
-		log = logs.setdefault(carton.operator, frappe._dict(operator=carton.operator, qty=0, times=[]))
-		log.qty += needs[carton.name]
-		log.times.append(inside(carton.closed_at))
+		if carton.operator:
+			by_operator.setdefault(carton.operator, []).append(carton)
+	result = []
+	for operator in sorted(by_operator):
+		own = sorted(by_operator[operator], key=lambda carton: (inside(carton.closed_at), carton.name))
+		stretches = []
+		for carton in own:
+			if stretches and stretches[-1].item == carton.item:
+				stretches[-1].cartons.append(carton.name)
+			else:
+				stretches.append(
+					frappe._dict(
+						operator=operator,
+						item=carton.item,
+						cartons=[carton.name],
+						from_time=inside(carton.closed_at),
+					)
+				)
+			stretches[-1].last = inside(carton.closed_at)
+		for index, stretch in enumerate(stretches):
+			if index + 1 < len(stretches):
+				stretch.to_time = stretches[index + 1].from_time
+			else:
+				stretch.to_time = max(stretch.last, stretch.from_time + LAST_LOG)
+				if window:
+					stretch.to_time = min(stretch.to_time, window[1])
+		result += stretches
+	return result
+
+
+def items_at_once(segments) -> int:
+	"""The most items whose time logs are open at the same moment: ERPNext needs the workstation's
+	production capacity to be at least this (each item is its own Job Card). A zero-length log
+	counts at its moment and touches a log that ends then, as ERPNext's own overlap query does."""
+	most = 1 if segments else 0
+	for moment in {segment.from_time for segment in segments}:
+		point = any(s.from_time == s.to_time == moment for s in segments)
+		active = {
+			s.item
+			for s in segments
+			if (s.from_time < s.to_time and s.from_time <= moment < s.to_time)
+			or s.from_time == s.to_time == moment
+			or (point and s.from_time < s.to_time and s.to_time == moment)
+		}
+		most = max(most, len(active))
+	return most
+
+
+def capacity_problems(run, segments) -> list:
+	if not run.line:
+		return []
+	need = items_at_once(segments)
+	capacity = cint(frappe.db.get_value("Workstation", run.line, "production_capacity")) or 1
+	if need > capacity:
+		return [
+			_(
+				"Set Production Capacity of workstation {0} to at least {1}: {1} items were packed at the "
+				"same time in this shift, and each item's Job Card needs the workstation"
+			).format(run.line, need)
+		]
+	return []
+
+
+def operator_logs(item, cartons, needs, segments, problems):
+	"""The item's Job Card time logs: one per stretch of the item by an operator, with the
+	Employee and the stretch's quantity."""
+	missing = sum(1 for carton in cartons if not carton.operator)
 	if missing:
 		problems.append(
-			_("{0} carton of item {1} has no operator").format(missing, cartons[0].item)
+			_("{0} carton of item {1} has no operator").format(missing, item)
 			if missing == 1
-			else _("{0} cartons of item {1} have no operator").format(missing, cartons[0].item)
+			else _("{0} cartons of item {1} have no operator").format(missing, item)
 		)
+	precision = frappe.get_precision("Job Card Time Log", "completed_qty") or 6
+	employees = {}
 	result = []
-	for operator in sorted(logs):
-		log = logs[operator]
-		employee = frappe.db.get_value("Pack Operator", operator, "employee")
-		if not employee:
-			problems.append(_("Operator {0} has no Employee: set it on the Pack Operator").format(operator))
+	for segment in segments:
+		if segment.item != item:
+			continue
+		qty = flt(sum(needs.get(code, 0) for code in segment.cartons), precision)
+		if qty <= 0:
+			continue
+		if segment.operator not in employees:
+			employees[segment.operator] = frappe.db.get_value("Pack Operator", segment.operator, "employee")
+			if not employees[segment.operator]:
+				problems.append(
+					_("Operator {0} has no Employee: set it on the Pack Operator").format(segment.operator)
+				)
 		result.append(
 			frappe._dict(
-				operator=operator,
-				employee=employee,
-				from_time=min(log.times),
-				to_time=max(log.times),
-				qty=flt(log.qty, 6),
+				operator=segment.operator,
+				employee=employees[segment.operator],
+				from_time=segment.from_time,
+				to_time=segment.to_time,
+				qty=qty,
 			)
 		)
 	return result
@@ -478,6 +598,13 @@ def bom_problems(plan, run, row, settings) -> list:
 			_(
 				"BOM {0} of item {1} needs the operation {2} on workstation {3}, and no other operation"
 			).format(bom.name, row.item, OPERATION, run.line)
+		)
+	if bom.get("secondary_items"):
+		problems.append(
+			_(
+				"BOM {0} of item {1} has its own secondary items: shift close books the scrap itself, "
+				"remove them from the BOM"
+			).format(bom.name, row.item)
 		)
 	if len(bom.items) != 1:
 		problems.append(
@@ -625,6 +752,11 @@ def make_step(field, plan, row) -> str:
 
 
 def fail(name: str, text: str) -> str:
+	"""Fail a Closed or Posting run with the reason; a run another job finished is left alone."""
+	status = frappe.db.get_value(RUN, name, "status", for_update=True)
+	if status not in (CLOSED, POSTING):
+		commit()
+		return status
 	frappe.db.set_value(RUN, name, {"status": FAILED, "error": text[: stock_posting.ERROR_LENGTH]})
 	commit()
 	return FAILED
@@ -792,3 +924,97 @@ def repost_action(name) -> str:
 	frappe.only_for(MANAGER_ROLES)
 	with explain_retry(RETRY_MESSAGES):
 		return repost(name)
+
+
+# -- ERPNext documents of a run cancelled by hand (hooks) -----------------------------------------
+
+
+def row_naming(field: str, name: str):
+	return frappe.db.get_value(
+		"Shift Run Item",
+		{field: name, "parenttype": RUN},
+		["name", "parent", "work_order", "job_card", "material_transfer", "stock_entry"],
+		as_dict=True,
+	)
+
+
+def before_stock_entry_cancel(doc, method=None):
+	"""A run's foil transfer can be cancelled only while its Manufacture entry does not exist."""
+	row = row_naming("material_transfer", doc.name)
+	if row and row.stock_entry:
+		frappe.throw(
+			_("Material Transfer {0} belongs to Shift Run {1}: cancel Manufacture entry {2} first").format(
+				doc.name, row.parent, row.stock_entry
+			)
+		)
+
+
+def on_stock_entry_cancel(doc, method=None) -> bool:
+	"""A run's Manufacture entry or foil transfer was cancelled: forget it on the run's row and fail
+	the run, so Repost makes it again for the same Work Order and Job Card. The Manufacture entry's
+	cartons go back to Awaiting Shift Close in their run. True when the entry was a run's."""
+	for field in ("stock_entry", "material_transfer"):
+		row = row_naming(field, doc.name)
+		if row:
+			break
+	else:
+		return False
+	frappe.db.get_value(RUN, row.parent, "status", for_update=True)
+	frappe.db.set_value("Shift Run Item", row.name, field, None, update_modified=False)
+	if field == "stock_entry":
+		frappe.db.set_value(
+			"Carton",
+			{"stock_entry": doc.name},
+			{
+				"stock_status": AWAITING,
+				"stock_entry": None,
+				"cancelled_stock_entry": doc.name,
+				"stock_posted_at": None,
+				"stock_error": _("Manufacture entry {0} was cancelled by {1} on {2}").format(
+					doc.name, frappe.session.user, now_datetime()
+				),
+			},
+		)
+		text = _(
+			"Manufacture entry {0} was cancelled by {1}: its cartons are Awaiting Shift Close again; "
+			"Repost to rebuild it"
+		).format(doc.name, frappe.session.user)
+	else:
+		text = _("Material Transfer {0} was cancelled by {1}; Repost to move the foil again").format(
+			doc.name, frappe.session.user
+		)
+	frappe.db.set_value(RUN, row.parent, {"status": FAILED, "error": text})
+	return True
+
+
+def refuse_amending_run_entry(doc):
+	"""An amendment of a run's cancelled entry would post it outside the run: Repost instead."""
+	if not doc.get("amended_from") or not doc.get("work_order"):
+		return
+	run = frappe.db.get_value("Shift Run Item", {"work_order": doc.work_order, "parenttype": RUN}, "parent")
+	if run:
+		frappe.throw(
+			_(
+				"Stock Entry {0} was made by Shift Run {1}: Repost Shift Run {1} instead of amending it"
+			).format(doc.amended_from, run)
+		)
+
+
+def before_work_order_cancel(doc, method=None):
+	refuse_cancel("work_order", doc, _("Work Order"))
+
+
+def before_job_card_cancel(doc, method=None):
+	refuse_cancel("job_card", doc, _("Job Card"))
+
+
+def refuse_cancel(field, doc, label):
+	"""A run's Work Order and Job Card stay: Repost reuses them for the documents it rebuilds."""
+	row = row_naming(field, doc.name)
+	if row:
+		frappe.throw(
+			_(
+				"{0} {1} belongs to Shift Run {2} and cannot be cancelled: cancel the run's Manufacture "
+				"entry or foil transfer instead, then Repost the run"
+			).format(label, doc.name, row.parent)
+		)

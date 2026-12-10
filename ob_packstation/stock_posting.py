@@ -1008,6 +1008,9 @@ def linked_carton(entry: str) -> str | None:
 def on_stock_entry_validate(doc, method=None):
 	"""Refuse an amendment of a carton's cancelled entry once the carton has another entry: it
 	would receive the carton twice (serial or not)."""
+	from ob_packstation.shift_close import refuse_amending_run_entry
+
+	refuse_amending_run_entry(doc)
 	carton = amended_carton(doc)
 	if carton and carton.stock_entry and carton.stock_entry != doc.name:
 		frappe.throw(
@@ -1063,7 +1066,12 @@ def link_amendment(code: str, doc, posted: bool = False):
 def on_stock_entry_cancel(doc, method=None):
 	"""Cancelling a carton's entry makes the carton Cancelled and unlinks it, so it can be reposted.
 
-	The entry is kept as cancelled_stock_entry, so an amendment of it is linked or refused."""
+	The entry is kept as cancelled_stock_entry, so an amendment of it is linked or refused. A Shift
+	Run's entry (many cartons) is handled by the run instead (shift_close.on_stock_entry_cancel)."""
+	from ob_packstation import shift_close
+
+	if shift_close.on_stock_entry_cancel(doc):
+		return
 	code = linked_carton(doc.name)
 	if code:
 		record(

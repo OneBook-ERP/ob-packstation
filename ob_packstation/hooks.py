@@ -277,11 +277,14 @@ required_apps = ["erpnext"]
 doc_events = {
 	"Stock Entry": {
 		"on_submit": "ob_packstation.stock_posting.on_stock_entry_submit",
+		"before_cancel": "ob_packstation.shift_close.before_stock_entry_cancel",
 		"on_cancel": "ob_packstation.stock_posting.on_stock_entry_cancel",
 		"on_trash": "ob_packstation.stock_posting.on_stock_entry_trash",
 		"validate": "ob_packstation.stock_posting.on_stock_entry_validate",
 		"after_insert": "ob_packstation.stock_posting.on_stock_entry_after_insert",
-	}
+	},
+	"Work Order": {"before_cancel": "ob_packstation.shift_close.before_work_order_cancel"},
+	"Job Card": {"before_cancel": "ob_packstation.shift_close.before_job_card_cancel"},
 }
 
 scheduler_events = {
