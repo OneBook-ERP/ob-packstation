@@ -24,7 +24,15 @@ from frappe import _, _lt
 from frappe.utils import cint, cstr, flt, get_datetime, now_datetime
 
 from ob_packstation import stock_posting
-from ob_packstation.shift_run import KG_PRECISION, RUN, get_scrap_item, refresh_totals, shift_span
+from ob_packstation.shift_run import (
+	KG_PRECISION,
+	RUN,
+	balance,
+	get_io_ratio,
+	get_scrap_item,
+	refresh_totals,
+	shift_span,
+)
 from ob_packstation.stock_posting import (
 	CARTON,
 	MANAGER_ROLES,
@@ -164,34 +172,10 @@ def close(name: str, input_kg, allocation=None) -> dict:
 	if input_kg <= 0:
 		frappe.throw(_("Enter the input kg: the foil put into the line this shift"))
 	refresh_totals(name)
-	output_kg = flt(frappe.db.get_value(RUN, name, "output_kg"), KG_PRECISION)
-	if input_kg < output_kg:
-		frappe.throw(
-			_("Input {0} kg is less than the output {1} kg: scrap cannot be negative").format(
-				fmt(input_kg), fmt(output_kg)
-			)
-		)
-	rows = [row for row in rows_snapshot(name) if cint(row.cartons) > 0]
-	if not rows:
-		frappe.throw(_("Shift Run {0} has no cartons to post").format(name))
-	kg_by_item = {}
-	for row in rows:
-		kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
-	for item, kg in kg_by_item.items():
-		if flt(kg, KG_PRECISION) <= 0:
-			frappe.throw(_("Item {0} has no weighed output: its cartons weigh 0 kg").format(item))
-	shares = allocate(input_kg, kg_by_item, allocation)
-	problems = []
-	plans = []
-	logs = time_segments(run, run_cartons(name), settings)
-	for row in rows:
-		plan, found = item_plan(run, row, settings, allocated=shares[row.item], segments=logs)
-		problems += found
-		plans.append(plan)
-	problems += capacity_problems(run, logs)
-	problems += foil_shortages(plans)
-	if problems:
-		frappe.throw("<br>".join(dict.fromkeys(problems)), title=_("Shift Run cannot be closed"))
+	plan = close_plan(run, input_kg, allocation, settings)
+	if plan.problems:
+		frappe.throw("<br>".join(dict.fromkeys(plan.problems)), title=_("Shift Run cannot be closed"))
+	shares = plan.shares
 	for row in rows_snapshot(name):
 		frappe.db.set_value(
 			"Shift Run Item", row.name, "input_kg_allocated", shares.get(row.item, 0), update_modified=False
@@ -205,6 +189,140 @@ def close(name: str, input_kg, allocation=None) -> dict:
 	)
 	queue(name)
 	return {"name": name, "status": CLOSED, "allocation": shares}
+
+
+def close_plan(run, input_kg, allocation, settings, lock=True):
+	"""Everything the close checks, without writing anything: a dict of problems (all of them, named
+	together once the input and its split are valid), the shares {item: kg}, the per-item plans.
+
+	A first problem with the input, the cartons or the split is returned alone: nothing else can be
+	judged until it is fixed. The run's stored totals are used (the close refreshes them first).
+	lock=False reads the cartons without locking them (the preview)."""
+	name = run.name
+	plan = frappe._dict(problems=[], shares=None, plans=[], rows=[], kg_by_item={})
+	input_kg = flt(input_kg, KG_PRECISION)
+	rows = [row for row in rows_snapshot(name) if cint(row.cartons) > 0]
+	plan.rows = rows
+	for row in rows:
+		plan.kg_by_item[row.item] = plan.kg_by_item.get(row.item, 0) + flt(row.net_kg)
+	output_kg = flt(sum(plan.kg_by_item.values()), KG_PRECISION)
+	if input_kg <= 0:
+		plan.problems.append(_("Enter the input kg: the foil put into the line this shift"))
+	elif input_kg < output_kg:
+		plan.problems.append(
+			_("Input {0} kg is less than the output {1} kg: scrap cannot be negative").format(
+				fmt(input_kg), fmt(output_kg)
+			)
+		)
+	if not rows:
+		plan.problems.append(_("Shift Run {0} has no cartons to post").format(name))
+		return plan
+	for item, kg in plan.kg_by_item.items():
+		if flt(kg, KG_PRECISION) <= 0:
+			plan.problems.append(_("Item {0} has no weighed output: its cartons weigh 0 kg").format(item))
+			return plan
+	if plan.problems:
+		return plan
+	try:
+		plan.shares = allocate(input_kg, plan.kg_by_item, allocation)
+	except frappe.ValidationError as error:
+		plan.problems.append(error_text(error))
+		frappe.local.message_log = []
+		return plan
+	logs = time_segments(run, run_cartons(name, lock=lock), settings)
+	for row in rows:
+		item_plan_, found = item_plan(
+			run, row, settings, allocated=plan.shares[row.item], segments=logs, lock=lock
+		)
+		plan.problems += found
+		plan.plans.append(item_plan_)
+	plan.problems += capacity_problems(run, logs)
+	plan.problems += foil_shortages(plan.plans)
+	plan.problems = list(dict.fromkeys(plan.problems))
+	return plan
+
+
+def preview(name: str, input_kg=None, allocation=None) -> dict:
+	"""What closing the run with this input and split would do, and what stands in its way, without
+	creating or changing anything (the supervisor's confirm dialog and allocation grid).
+
+	items: per item the cartons, pieces, output kg, the input allocated, scrap, input to output
+	ratio against the standard, and how many operators get time on its Job Card. allocation is the
+	split that would be used (the given one, else the default); default_allocation always the default.
+	can_close is True when problems is empty."""
+	settings = get_settings()
+	run = run_snapshot(name)
+	if not run:
+		raise frappe.DoesNotExistError(_("Shift Run {0} not found").format(name))
+	input_kg = flt(input_kg, KG_PRECISION)
+	problems = []
+	if not posting_enabled(settings):
+		problems.append(_("Stock posting is turned off in Pack Station Settings"))
+	if run.status != OPEN:
+		problems.append(_("Shift Run {0} is {1}: only an Open run can be closed").format(name, run.status))
+	plan = close_plan(run, input_kg, allocation, settings, lock=False) if run.status == OPEN else None
+	if plan:
+		problems += plan.problems
+	rows = plan.rows if plan else [r for r in rows_snapshot(name) if cint(r.cartons) > 0]
+	kg_by_item = plan.kg_by_item if plan else {}
+	if not plan:
+		for row in rows:
+			kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
+	output_kg = flt(sum(kg_by_item.values()), KG_PRECISION)
+	valid = input_kg >= output_kg > 0
+	default = {}
+	if valid and all(flt(kg) > 0 for kg in kg_by_item.values()):
+		default = allocate(input_kg, kg_by_item)
+	shares = plan.shares if plan and plan.shares else {}
+	plans = {p.item: p for p in (plan.plans if plan else [])}
+	pieces = {}
+	cartons = {}
+	for row in rows:
+		pieces[row.item] = pieces.get(row.item, 0) + cint(row.pieces)
+		cartons[row.item] = cartons.get(row.item, 0) + cint(row.cartons)
+	items = []
+	for item, kg in kg_by_item.items():
+		allocated = flt(shares.get(item), KG_PRECISION)
+		standard = get_io_ratio(item)
+		item_plan_ = plans.get(item)
+		items.append(
+			{
+				"item": item,
+				"cartons": cartons[item],
+				"pieces": pieces[item],
+				"net_kg": flt(kg, KG_PRECISION),
+				"allocated": allocated,
+				"scrap_kg": flt(allocated - kg, KG_PRECISION) if allocated else 0,
+				"io_ratio": flt(allocated / kg, KG_PRECISION) if allocated and kg else 0,
+				"standard_ratio": flt(standard, KG_PRECISION),
+				"variance_kg": flt(allocated - kg * standard, KG_PRECISION) if allocated else 0,
+				"operators": len({log.operator for log in item_plan_.operators}) if item_plan_ else 0,
+				"time_logs": len(item_plan_.operators) if item_plan_ else 0,
+			}
+		)
+	count = len(items) if shares else 0
+	return {
+		"name": name,
+		"status": run.status,
+		"posting_enabled": bool(posting_enabled(settings)),
+		"input_kg": input_kg if input_kg > 0 else 0,
+		"output_kg": output_kg,
+		"scrap_kg": flt(input_kg - output_kg, KG_PRECISION) if valid else 0,
+		"io_ratio": flt(input_kg / output_kg, KG_PRECISION) if valid else 0,
+		"standard_ratio": balance(input_kg, kg_by_item)["standard_ratio"],
+		"items": items,
+		"allocation": dict(shares),
+		"default_allocation": default,
+		"problems": list(dict.fromkeys(problems)),
+		"can_close": not problems,
+		"creates": {
+			"work_orders": count,
+			"job_cards": count,
+			"time_logs": sum(i["time_logs"] for i in items) if shares else 0,
+			"material_transfers": count,
+			"manufacture_entries": count,
+		},
+	}
 
 
 def repost(name: str) -> str:
@@ -330,7 +448,7 @@ def fmt(value) -> str:
 # -- what one item posts -------------------------------------------------------------------
 
 
-def item_plan(run, row, settings, allocated=None, segments=None):
+def item_plan(run, row, settings, allocated=None, segments=None, lock=True):
 	"""What the item's documents will hold, and every problem in the way: (plan, problems).
 
 	Quantities are in the item's stock UOM, as the per-carton engine posts the same cartons under
@@ -358,7 +476,7 @@ def item_plan(run, row, settings, allocated=None, segments=None):
 		return plan, [*problems, _("Item {0} not found").format(row.item)]
 	if not cint(item.is_stock_item):
 		problems.append(_("Item {0} is not a stock item").format(row.item))
-	cartons = locked_cartons(run.name, row.item)
+	cartons = locked_cartons(run.name, row.item, lock=lock)
 	plan.cartons = [carton.name for carton in cartons]
 	plan.qty, needs, bases = carton_quantities(cartons, item, settings, problems)
 	plan.serial = bool(cint(item.has_serial_no))
@@ -398,13 +516,14 @@ def item_plan(run, row, settings, allocated=None, segments=None):
 	return plan, problems
 
 
-def locked_cartons(run: str, item: str):
-	"""The item's cartons waiting in the run, read with a lock (current rows; see refresh_totals)."""
+def locked_cartons(run: str, item: str, lock=True):
+	"""The item's cartons waiting in the run, read with a lock (current rows; see refresh_totals);
+	lock=False for a read that only looks (the preview)."""
 	return frappe.db.sql(
 		"""select name, station, item, qty, pack_count, operator, closed_at
 		from `tabCarton`
 		where shift_run = %s and item = %s and status = 'Closed' and stock_status = %s
-		order by closed_at, name for update""",
+		order by closed_at, name""" + (" for update" if lock else ""),
 		(run, item, AWAITING),
 		as_dict=True,
 	)
@@ -445,11 +564,12 @@ def shift_window(run, settings):
 	return None
 
 
-def run_cartons(run: str):
+def run_cartons(run: str, lock=True):
 	"""Every carton of the run (any item, waiting or posted by it), locked: the operators' time."""
 	return frappe.db.sql(
 		"""select name, item, operator, closed_at from `tabCarton`
-		where shift_run = %s and status = 'Closed' order by closed_at, name for update""",
+		where shift_run = %s and status = 'Closed' order by closed_at, name"""
+		+ (" for update" if lock else ""),
 		run,
 		as_dict=True,
 	)

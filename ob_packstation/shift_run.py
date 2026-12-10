@@ -14,12 +14,14 @@ from ob_packstation.stock_posting import (
 	MANAGER_ROLES,
 	SHIFT_CLOSE,
 	HoldCarton,
+	default_item_row,
 	effective_mode,
 	error_text,
 	get_settings,
 	get_station,
 	is_retryable,
 	lock_carton,
+	posting_enabled,
 	record,
 	station_row,
 )
@@ -448,6 +450,77 @@ def release_shift_held_cartons(station: str | None = None) -> dict:
 	return {"released": released, "skipped": skipped, "still_held": still_held}
 
 
+# -- what the desk shows, decided here (the forms' JS only draws it) -----------------------------
+
+STATUS_COLOURS = {"Open": "blue", "Closed": "orange", "Posting": "orange", "Posted": "green", "Failed": "red"}
+REPOSTABLE = ("Failed", "Closed", "Posting")
+
+
+def is_manager() -> bool:
+	return bool(set(MANAGER_ROLES) & set(frappe.get_roles()))
+
+
+def desk_state(run) -> dict:
+	"""What the Shift Run form offers: its indicator, whether it can still be edited, and which
+	buttons this user may press now (the server still checks again when they are pressed)."""
+	status = run.get("status") or OPEN
+	enabled = bool(posting_enabled())
+	manager = is_manager()
+	return {
+		"status": status,
+		"indicator": [status, STATUS_COLOURS.get(status, "gray")],
+		"editable": status == OPEN,
+		"posting_enabled": enabled,
+		"can_close": manager and enabled and status == OPEN and (run.get("cartons") or 0) > 0,
+		"can_repost": manager and enabled and status in REPOSTABLE,
+		"error": run.get("error") or None,
+	}
+
+
+def shift_info(carton) -> dict | None:
+	"""The Shift Run a carton sits in, for the Carton form's banner (None when it has none)."""
+	if not carton.get("shift_run"):
+		return None
+	run = frappe.db.get_value(
+		RUN, carton.shift_run, ["name", "status", "shift", "shift_date", "line"], as_dict=True
+	)
+	if not run:
+		return None
+	run["shift_date"] = str(run.shift_date)
+	run["late"] = bool(carton.get("late_for_shift"))
+	return run
+
+
+def station_shift_hint(station) -> str | None:
+	"""A station whose effective mode is Shift Close (for its default item or a listed one) but that
+	has no line (Workstation): its cartons would be Held."""
+	if station.get("workstation"):
+		return None
+	settings = get_settings()
+	rows = [default_item_row(station)] + [row for row in station.get("items") or [] if row.get("enabled", 1)]
+	if not any(effective_mode(row, settings) == SHIFT_CLOSE for row in rows):
+		return None
+	return _(
+		"This station is in Shift Close mode but has no line: set its Workstation (the production line "
+		"it packs for), or its cartons will be Held and not counted in any shift."
+	)
+
+
+def settings_shift_hint(settings) -> str | None:
+	"""Shift Close is in use (the site default or a station) but no shifts are configured."""
+	if settings.get("shifts"):
+		return None
+	in_use = (settings.get("default_mode") or "") == SHIFT_CLOSE or frappe.db.exists(
+		"Pack Station", {"enabled": 1, "production_mode": SHIFT_CLOSE}
+	)
+	if not in_use:
+		return None
+	return _(
+		"Shift Close is selected but there are no shifts: add the shifts (name, from, to) below, or "
+		"cartons cannot be given a shift and will be Held."
+	)
+
+
 # -- close (see ob_packstation.shift_close) ------------------------------------------------------
 
 
@@ -467,3 +540,13 @@ def repost_shift_run(name: str) -> str:
 	from ob_packstation.shift_close import repost_action
 
 	return repost_action(name)
+
+
+@frappe.whitelist(methods=["POST"])
+def get_close_preview(name: str, input_kg: float | str | None = None, allocation: str | dict | None = None) -> dict:
+	"""What closing the run with this input kg (and split) would create, and what blocks it, for
+	the supervisor's dialog (Pack Station Manager). Creates and changes nothing."""
+	frappe.only_for(MANAGER_ROLES)
+	from ob_packstation.shift_close import preview
+
+	return preview(name, input_kg, allocation)

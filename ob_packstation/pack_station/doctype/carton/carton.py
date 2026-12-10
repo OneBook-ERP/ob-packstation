@@ -51,6 +51,9 @@ class Carton(Document):
 
 		self.set_onload("posting", posting_summary(self))
 		self.set_onload("serial_no", frappe.db.exists("Serial No", self.name) or None)
+		from ob_packstation.shift_run import shift_info
+
+		self.set_onload("shift", shift_info(self))
 
 	def before_insert(self):
 		"""A new carton has no stock posting yet, whatever the caller sent."""

@@ -5,6 +5,9 @@ const TRACKING_ROLES = ["Pack Station Manager", "System Manager"];
 
 frappe.ui.form.on("Pack Station", {
 	refresh(frm) {
+		// Decided on the server (saved settings): Shift Close mode and no line to count the cartons under.
+		const hint = (frm.doc.__onload || {}).shift_close_hint;
+		if (hint && !frm.is_new()) frm.set_intro(frappe.utils.escape_html(hint), "orange");
 		const allowed = frappe.user.has_role(TRACKING_ROLES);
 		frm.fields_dict.items.grid.update_docfield_property("enable_stock_tracking", "hidden", allowed ? 0 : 1);
 		if (!allowed || frm.is_new() || !frm.doc.item) return;

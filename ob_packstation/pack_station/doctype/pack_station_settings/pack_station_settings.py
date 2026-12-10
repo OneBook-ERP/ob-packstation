@@ -3,7 +3,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from ob_packstation.shift_run import validate_ratios, validate_shifts
+from ob_packstation.shift_run import settings_shift_hint, validate_ratios, validate_shifts
 from ob_packstation.stock_posting import CARTON, RECEIVE, serial_batch_active, validate_station_items
 
 
@@ -13,6 +13,7 @@ class PackStationSettings(Document):
 	def onload(self):
 		# The form shows "Activate serial numbers" only while the Stock Settings switch is off.
 		self.set_onload("serial_batch_active", serial_batch_active())
+		self.set_onload("shift_close_hint", settings_shift_hint(self))
 
 	def validate(self):
 		if cint(self.max_attempts) < 1:

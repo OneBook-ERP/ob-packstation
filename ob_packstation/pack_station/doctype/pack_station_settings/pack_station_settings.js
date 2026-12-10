@@ -110,6 +110,9 @@
 	frappe.ui.form.on("Pack Station Settings", {
 		refresh(frm) {
 			status_line(frm);
+			// Decided on the server: Shift Close is in use but no shifts are set up.
+			const hint = (frm.doc.__onload || {}).shift_close_hint;
+			if (hint) frm.set_intro(esc(hint), "orange");
 			activate_serial_numbers(frm);
 			if (!frappe.user.has_role(MANAGER_ROLES)) return;
 			// Only with posting on and saved: the server refuses it otherwise.

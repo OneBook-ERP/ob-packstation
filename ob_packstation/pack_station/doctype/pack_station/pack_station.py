@@ -19,6 +19,12 @@ POSTING_ROW_FIELDS = ("item", "production_mode", "stock_basis", "allow_zero_valu
 class PackStation(Document):
 	"""A weighing station: a default item, plus further items the operator may switch to."""
 
+	def onload(self):
+		"""A hint when the station packs in Shift Close mode but has no line."""
+		from ob_packstation.shift_run import station_shift_hint
+
+		self.set_onload("shift_close_hint", station_shift_hint(self))
+
 	def validate(self):
 		if not self.is_new() and self.station_code != frappe.db.get_value(
 			"Pack Station", self.name, "station_code"

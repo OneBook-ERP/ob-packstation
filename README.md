@@ -141,10 +141,18 @@ A Work Order whose BOM has operations needs its Job Cards to report completed qu
 
 For stations whose posting mode is **Shift Close**, a carton is not posted when it is weighed. It joins the **Shift Run** of its line, shift and date (one run per line, shift and day, made on the first carton) and waits as **Awaiting Shift Close**. The **Shift Runs** list (`/desk/shift-run`) shows each run's cartons, pieces and live output kg.
 
-1. At the end of the shift the supervisor enters the **input kg** (foil put into the line) on the run and closes it. Input below the output, or zero, is refused.
-2. The close posts, in a background job and per item, ERPNext's own records with the true numbers: a Work Order, a Job Card with one time log per operator, the foil transfer, and one Manufacture entry that carries the scrap. A failed run is retried and resumes where it stopped; nothing is created twice.
-3. A carton that arrives after its run closed joins the line's open run and is flagged late.
-4. **Material Balance** (workspace and sidebar) reports input, output, scrap and ratio per shift and item.
+Setup (once): turn on stock posting in Pack Station Settings; set the shifts and the foil, work in progress and finished goods warehouses; give each station a **Workstation** (its production line; the Pack Station form warns when it is missing); give each Pack Operator an **Employee**; make for every item a default BOM with one raw material (the foil, in Kg) and the single operation **Weigh and Pack** on the line's Workstation. **The line Workstation's Production Capacity must be at least the number of items packed at the same time in one shift** (each item's Job Card occupies the workstation; the close refuses, naming the number, otherwise).
+
+What the supervisor does (needs the **Pack Station Manager** role):
+
+1. Open the run (Shift Runs list, status Open). The top of the form shows the live totals: cartons, pieces and output kg, per item and per operator. The form is read-only apart from **Input kg**.
+2. After the shift enter the **Input kg** (foil put into the line) and press **Close shift**. The form saves the input first.
+3. The dialog lists exactly what will be created (per item: a Work Order, a Job Card with its operators, a Material Transfer of the allocated foil, a Manufacture entry with the scrap) and lists anything that blocks the close in red (no BOM or operation, operator without Employee, not enough foil, too little workstation capacity, input below the output, and so on): the button stays off until they are fixed. With several items the dialog has an input kg for each; it starts as each item's output plus its share of the scrap, may be changed, and must add up to the input kg and give no item less than its output.
+4. **Close shift** locks the run and posts in a background job; the form follows it (Closed, Posting, then Posted) and shows links to each Work Order, Job Card, Material Transfer and Manufacture entry.
+5. A run that ends **Failed** shows the reason in a red banner. Everything already created is kept. Fix the cause and press **Repost**: it carries on where it stopped and nothing is created twice. Repost also restarts a Closed or Posting run whose job was lost.
+6. A carton that arrives after its run closed joins the line's open run and is flagged late (the Carton form says so).
+7. Cartons that could not be given a run (station without a line, no shift covering the time) are **Held**. After fixing the cause use **Carton list > Menu > Release held shift cartons**.
+8. **Material Balance** (workspace and sidebar) reports input, output, scrap and ratio per shift and item.
 
 #### Post existing cartons
 

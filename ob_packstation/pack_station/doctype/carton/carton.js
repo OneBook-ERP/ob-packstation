@@ -20,6 +20,30 @@
 		const onload = frm.doc.__onload || {};
 		const posting = onload.posting;
 		const lines = [];
+		const shift = onload.shift;
+		let colour_override = null;
+		if (shift) {
+			const run_link = `<a href="${esc(frappe.utils.get_form_link("Shift Run", shift.name))}">${esc(shift.name)}</a>`;
+			const where = __("{0} shift of {1}, line {2}", [esc(shift.shift), esc(shift.shift_date), esc(shift.line)]);
+			if (frm.doc.stock_status === "Awaiting Shift Close") {
+				lines.push(
+					__("Awaiting Shift Close: this carton is counted in Shift Run {0} ({1}, {2}). It is posted to stock when the supervisor closes that run.", [
+						run_link,
+						where,
+						esc(__(shift.status)),
+					])
+				);
+				colour_override = "blue";
+			} else {
+				lines.push(__("Counted in Shift Run {0} ({1}, {2}).", [run_link, where, esc(__(shift.status))]));
+			}
+			if (shift.late) {
+				lines.push(
+					__("Late for its shift: the run of the shift it was packed in had already been closed, so it joined Shift Run {0}.", [run_link])
+				);
+				colour_override = "orange";
+			}
+		}
 		if (posting) {
 			lines.push(
 				posting.enabled
@@ -45,7 +69,8 @@
 			lines.push(esc(frm.doc.stock_error));
 		}
 		if (!lines.length) return;
-		const colour = posting && posting.enabled ? STOCK_COLOURS[frm.doc.stock_status] || "blue" : "gray";
+		let colour = posting && posting.enabled ? STOCK_COLOURS[frm.doc.stock_status] || "blue" : "gray";
+		if (colour_override) colour = colour_override;
 		frm.dashboard.set_headline_alert(lines.join("<br>"), colour);
 	}
 
