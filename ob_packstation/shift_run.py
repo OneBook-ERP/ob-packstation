@@ -11,6 +11,17 @@ from frappe.utils import get_datetime, get_time
 from ob_packstation.stock_posting import get_settings
 
 DAY_SECONDS = 24 * 3600
+DEFAULT_IO_RATIO = 1.15
+DEFAULT_SCRAP_ITEM = "Aluminium Scrap"
+
+
+def apply_defaults(settings):
+	"""Give unset values their documented defaults: a Single saved before a field existed loads it as None."""
+	if settings.get("default_io_ratio") in (None, ""):
+		settings.default_io_ratio = DEFAULT_IO_RATIO
+	if not settings.get("scrap_item"):
+		settings.scrap_item = DEFAULT_SCRAP_ITEM
+	return settings
 
 
 def seconds_of(value) -> int:
@@ -47,7 +58,8 @@ def validate_shifts(settings):
 
 
 def validate_ratios(settings):
-	if (settings.get("default_io_ratio") or 0) < 1:
+	apply_defaults(settings)
+	if settings.default_io_ratio < 1:
 		frappe.throw(_("Default Input to Output Ratio must be at least 1"))
 	seen = set()
 	for row in settings.get("item_standards") or []:
@@ -77,8 +89,12 @@ def get_shift_for(dt) -> tuple[str, "datetime.date"]:
 
 def get_io_ratio(item: str) -> float:
 	"""Standard kg in per kg out for an item: its override, else the default."""
-	settings = get_settings()
+	settings = apply_defaults(get_settings())
 	for row in settings.get("item_standards") or []:
 		if row.item == item:
 			return float(row.ratio)
-	return float(settings.get("default_io_ratio") or 1.15)
+	return float(settings.default_io_ratio)
+
+
+def get_scrap_item() -> str:
+	return apply_defaults(get_settings()).scrap_item

@@ -3,7 +3,7 @@ from datetime import datetime
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from ob_packstation.shift_run import get_io_ratio, get_shift_for
+from ob_packstation.shift_run import get_io_ratio, get_scrap_item, get_shift_for
 from ob_packstation.tests.site_settings import use_default_settings
 
 DAY = {"shift_name": "Day", "from_time": "06:00:00", "to_time": "14:00:00"}
@@ -111,3 +111,35 @@ class TestShiftSettings(IntegrationTestCase):
 					{"item": "Round 500ML T/T", "ratio": 1.2},
 				]
 			)
+
+	def drop_stored(self, *fields):
+		frappe.db.delete("Singles", {"doctype": "Pack Station Settings", "field": ["in", fields]})
+		frappe.db.value_cache.pop("Pack Station Settings", None)
+
+	def test_settings_saved_before_the_new_fields_still_save_and_get_defaults(self):
+		self.save_settings(default_io_ratio=1.3, scrap_item="Aluminium Scrap")
+		self.drop_stored("default_io_ratio", "scrap_item")
+		loaded = frappe.get_doc("Pack Station Settings")
+		loaded.save()
+		self.assertEqual(frappe.get_doc("Pack Station Settings").default_io_ratio, 1.15)
+		self.drop_stored("default_io_ratio", "scrap_item")
+		self.assertEqual(get_io_ratio("Anything"), 1.15)
+		self.assertEqual(get_scrap_item(), "Aluminium Scrap")
+
+	def test_entered_zero_ratio_is_still_refused(self):
+		with self.assertRaises(frappe.ValidationError):
+			self.save_settings(default_io_ratio=0)
+
+	def test_overlap_opposite_order_and_containment(self):
+		with self.assertRaises(frappe.ValidationError):
+			self.save_settings([{"shift_name": "Mid", "from_time": "13:00:00", "to_time": "15:00:00"}, DAY])
+		with self.assertRaises(frappe.ValidationError):
+			self.save_settings([{"shift_name": "Inner", "from_time": "08:00:00", "to_time": "10:00:00"}, DAY])
+		with self.assertRaises(frappe.ValidationError):
+			self.save_settings([DAY, {"shift_name": "Inner", "from_time": "08:00:00", "to_time": "10:00:00"}])
+		with self.assertRaises(frappe.ValidationError):
+			self.save_settings([{"shift_name": "Inner", "from_time": "23:00:00", "to_time": "01:00:00"}, NIGHT])
+
+	def test_item_override_of_exactly_one(self):
+		self.save_settings(item_standards=[{"item": "Round 500ML T/T", "ratio": 1}])
+		self.assertEqual(get_io_ratio("Round 500ML T/T"), 1.0)
