@@ -224,7 +224,7 @@
 					fieldname: `alloc_${index}`,
 					fieldtype: "Float",
 					precision: 3,
-					label: item.item,
+					label: frappe.utils.escape_html(item.item),
 					default: flt((first.allocation || {})[item.item] || (first.default_allocation || {})[item.item]),
 					description: __("Output {0}; standard ratio {1}", [
 						kg(item.net_kg),

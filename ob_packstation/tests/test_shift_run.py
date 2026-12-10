@@ -41,9 +41,7 @@ class ShiftRunFixtures(PostingFixtures):
 
 	def make_operator(self, operator_id):
 		return (
-			frappe.get_doc(
-				{"doctype": "Pack Operator", "operator_id": operator_id, "full_name": operator_id}
-			)
+			frappe.get_doc({"doctype": "Pack Operator", "operator_id": operator_id, "full_name": operator_id})
 			.insert()
 			.name
 		)
@@ -176,7 +174,8 @@ class TestShiftRunAssignment(ShiftRunFixtures, IntegrationTestCase):
 		self.assertEqual((rows[second].cartons, rows[second].pieces), (2, 96))
 
 	def test_totals_split_by_item(self):
-		other = self.make_item("PSP-OTHER", serial=0, rate=1)
+		# Serial: Shift Close with the Carton basis needs serial numbers.
+		other = self.make_item("PSP-OTHER", serial=1, rate=1)
 		self.add_row(other)
 		self.receive_at("2026-12-09 08:00:00")
 		self.receive_at("2026-12-09 08:01:00")
@@ -304,7 +303,7 @@ class TestShiftRunLateAndHeld(ShiftRunFixtures, IntegrationTestCase):
 		self.assertIn("line", carton.stock_error)
 		self.assertIn("PSP1", carton.stock_error)
 		self.assertFalse(carton.shift_run)
-		self.assertEqual(frappe.get_all("Shift Run"), [])
+		self.assertEqual(frappe.get_all("Shift Run", filters={"line": self.line}), [])
 
 	def test_a_held_carton_is_assigned_when_a_manager_reposts_it_with_a_line(self):
 		self.enable()
@@ -532,3 +531,87 @@ class TestShiftRunDoctype(ShiftRunFixtures, IntegrationTestCase):
 			self.run_of(code).pieces,
 			frappe.db.get_value("Carton", code, "qty"),
 		)
+
+
+class TestStationModeInheritance(ShiftRunFixtures, IntegrationTestCase):
+	"""Shift Close is the station's (its line's) mode: with the SITE default on Receive Finished
+	Goods, listed items left on Use Site Default and items the station does not list follow a Shift
+	Close station; an explicit row mode still wins; other station modes stay default-item only."""
+
+	def setUp(self):
+		super().setUp()
+		self.settings_with_shifts(default_mode="Receive Finished Goods")
+		self.enable(default_mode="Receive Finished Goods")
+		frappe.db.set_value("Pack Station", self.station, "production_mode", SHIFT_CLOSE)
+		self.other = self.make_item("PSP-SERIAL-2", serial=1, rate=10)
+
+	def assert_waits_in_the_run(self, code, calls):
+		self.assertEqual(calls, [])
+		carton = self.carton(code)
+		self.assertEqual(carton.stock_status, AWAITING, carton.stock_error)
+		self.assertTrue(carton.shift_run)
+		self.assertEqual(post_carton(code), AWAITING)
+		self.assertEqual(self.entries(code), [])
+
+	def test_a_listed_item_on_use_site_default_follows_the_shift_close_station(self):
+		self.add_row(self.other)
+		self.assertEqual(
+			frappe.db.get_value("Pack Station Item", {"item": self.other}, "production_mode"),
+			"Use Site Default",
+		)
+		code, calls = self.receive_at("2026-12-09 10:30:00", item=self.other)
+		self.assert_waits_in_the_run(code, calls)
+
+	def test_an_item_the_station_does_not_list_follows_the_shift_close_station(self):
+		code, calls = self.receive_at("2026-12-09 10:30:00", item=self.other)
+		self.assert_waits_in_the_run(code, calls)
+
+	def test_an_explicit_row_mode_still_wins_on_a_shift_close_station(self):
+		self.add_row(self.other, production_mode="Receive Finished Goods")
+		code, calls = self.receive_at("2026-12-09 10:30:00", item=self.other)
+		self.assertEqual(len(calls), 1)
+		carton = self.carton(code)
+		self.assertEqual((carton.stock_status, carton.shift_run), ("Posted", None))
+
+	def test_a_complete_work_order_station_still_follows_the_site_default_for_listed_items(self):
+		from ob_packstation.stock_posting import effective_mode, get_settings, get_station, station_row
+
+		frappe.db.set_value("Pack Station", self.station, "production_mode", "Complete Work Order")
+		self.add_row(self.other)
+		station = get_station(self.station)
+		row = station_row(frappe._dict(item=self.other), station)
+		self.assertEqual(effective_mode(row, get_settings()), "Receive Finished Goods")
+		self.assertEqual(
+			effective_mode(station_row(frappe._dict(item="PSP-NOT-LISTED"), station), get_settings()),
+			"Receive Finished Goods",
+		)
+		code, calls = self.receive_at("2026-12-09 10:30:00", item=self.other)
+		self.assertEqual(len(calls), 1)
+		self.assertEqual(self.carton(code).stock_status, "Posted")
+
+	def test_the_station_and_settings_checks_use_the_inherited_mode(self):
+		plain = self.make_item("PSP-PLAIN", serial=0, rate=1)
+		# Shift Close with the Carton basis needs serial numbers: refused when the row is saved.
+		with self.assertRaisesRegex(frappe.ValidationError, f"Item {plain} has no serial numbers"):
+			self.add_row(plain)
+		# A Receive station accepts the row; switching the station to Shift Close re-checks it.
+		frappe.db.set_value("Pack Station", self.station, "production_mode", "Receive Finished Goods")
+		self.add_row(plain)
+		station = frappe.get_doc("Pack Station", self.station)
+		station.production_mode = SHIFT_CLOSE
+		with self.assertRaisesRegex(frappe.ValidationError, f"Item {plain} has no serial numbers"):
+			station.save()
+		# The settings check sees the inherited mode too.
+		frappe.db.set_value("Pack Station", self.station, "production_mode", SHIFT_CLOSE)
+		from ob_packstation.stock_posting import validate_station_items
+
+		with self.assertRaisesRegex(frappe.ValidationError, f"Item {plain} has no serial numbers"):
+			validate_station_items(frappe.get_doc("Pack Station Settings"))
+
+	def test_shift_close_with_carton_basis_needs_serial_numbers(self):
+		from ob_packstation.stock_posting import item_posting_problem
+
+		plain = self.make_item("PSP-PLAIN", serial=0, rate=1)
+		self.assertIn("has no serial numbers", item_posting_problem(plain, SHIFT_CLOSE, "Carton"))
+		self.assertIsNone(item_posting_problem(plain, "Receive Finished Goods", "Carton"))
+		self.assertIsNone(item_posting_problem(self.other, SHIFT_CLOSE, "Carton"))

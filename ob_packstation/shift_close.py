@@ -484,13 +484,6 @@ def item_plan(run, row, settings, allocated=None, segments=None, lock=True):
 		problem = item_posting_problem(row.item, SHIFT_CLOSE, basis)
 		if problem:
 			problems.append(problem)
-		elif basis == CARTON and not plan.serial:
-			problems.append(
-				_(
-					"Item {0} has no serial numbers: each carton code becomes a Serial No at shift close; "
-					"enable stock tracking with serial numbers for it"
-				).format(row.item)
-			)
 	if plan.serial and mode_a_blocked():
 		problems.append(
 			_(
@@ -523,7 +516,8 @@ def locked_cartons(run: str, item: str, lock=True):
 		"""select name, station, item, qty, pack_count, operator, closed_at
 		from `tabCarton`
 		where shift_run = %s and item = %s and status = 'Closed' and stock_status = %s
-		order by closed_at, name""" + (" for update" if lock else ""),
+		order by closed_at, name"""
+		+ (" for update" if lock else ""),
 		(run, item, AWAITING),
 		as_dict=True,
 	)
@@ -720,6 +714,12 @@ def bom_problems(plan, run, row, settings) -> list:
 			_(
 				"BOM {0} of item {1} needs the operation {2} on workstation {3}, and no other operation"
 			).format(bom.name, row.item, OPERATION, run.line)
+		)
+	if cint(frappe.db.get_value("Operation", OPERATION, "create_job_card_based_on_batch_size")):
+		problems.append(
+			_(
+				"Operation {0} makes Job Cards by batch size: untick it, shift close needs one Job Card per item"
+			).format(OPERATION)
 		)
 	if bom.get("secondary_items"):
 		problems.append(

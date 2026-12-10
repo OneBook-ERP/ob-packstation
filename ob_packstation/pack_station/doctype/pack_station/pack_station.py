@@ -9,6 +9,7 @@ from ob_packstation.stock_posting import (
 	effective_basis,
 	effective_mode,
 	get_settings,
+	inherit_shift_close,
 	validate_item_posting,
 )
 
@@ -59,6 +60,11 @@ class PackStation(Document):
 		):
 			own = default_item_row(self)
 			validate_item_posting(self.item, effective_mode(own, settings), effective_basis(own, settings))
+		# Rows left on Use Site Default follow a Shift Close station: a change of the station's mode
+		# re-checks them all.
+		recheck_all = recheck_all or (before.get("production_mode") or "") != (
+			self.get("production_mode") or ""
+		)
 		before_rows = {row.name: row for row in before.items} if before else {}
 		for row in self.items:
 			if not cint(row.enabled):
@@ -69,7 +75,11 @@ class PackStation(Document):
 				or old is None
 				or any((old.get(field) or "") != (row.get(field) or "") for field in POSTING_ROW_FIELDS)
 			):
-				row.validate()
+				validate_item_posting(
+					row.item,
+					effective_mode(inherit_shift_close(self, row, row.item), settings),
+					effective_basis(row, settings),
+				)
 
 	def validate_items(self):
 		"""Each listed item once (the default included), with settings a station can weigh against."""

@@ -71,12 +71,20 @@ class TestClosePreview(DeskFixtures, IntegrationTestCase):
 		self.assertEqual(result["default_allocation"], {self.item: 4.6})
 		(row,) = result["items"]
 		self.assertEqual(row["item"], self.item)
-		self.assertEqual((row["cartons"], row["net_kg"], row["allocated"], row["scrap_kg"]), (4, 4.0, 4.6, 0.6))
+		self.assertEqual(
+			(row["cartons"], row["net_kg"], row["allocated"], row["scrap_kg"]), (4, 4.0, 4.6, 0.6)
+		)
 		self.assertEqual((row["io_ratio"], row["standard_ratio"], row["variance_kg"]), (1.15, 1.15, 0))
 		self.assertEqual(row["operators"], 2)
 		self.assertEqual(
 			result["creates"],
-			{"work_orders": 1, "job_cards": 1, "time_logs": 2, "material_transfers": 1, "manufacture_entries": 1},
+			{
+				"work_orders": 1,
+				"job_cards": 1,
+				"time_logs": 2,
+				"material_transfers": 1,
+				"manufacture_entries": 1,
+			},
 		)
 
 	def test_preview_with_a_given_allocation_and_the_default_beside_it(self):
@@ -376,7 +384,16 @@ class TestDeskState(DeskFixtures, IntegrationTestCase):
 	def test_list_columns_and_filters_exist(self):
 		meta = frappe.get_meta("Shift Run")
 		listed = [field.fieldname for field in meta.fields if field.in_list_view]
-		for field in ("line", "shift", "shift_date", "status", "input_kg", "output_kg", "scrap_kg", "io_ratio"):
+		for field in (
+			"line",
+			"shift",
+			"shift_date",
+			"status",
+			"input_kg",
+			"output_kg",
+			"scrap_kg",
+			"io_ratio",
+		):
 			self.assertIn(field, listed)
 		filters = [field.fieldname for field in meta.fields if field.in_standard_filter]
 		for field in ("status", "line", "shift", "shift_date"):
@@ -448,6 +465,8 @@ class TestBanners(DeskFixtures, IntegrationTestCase):
 		self.assertIsNone(settings.get_onload("shift_close_hint"))
 
 	def test_settings_hint_counts_a_station_in_shift_close(self):
+		# Other stations on the site (a demo station in Shift Close) must not decide this test.
+		frappe.db.sql("update `tabPack Station` set enabled = 0 where name != %s", self.station)
 		self.settings_with_shifts(shifts=[], default_mode="Receive Finished Goods")
 		settings = frappe.get_doc("Pack Station Settings")
 		settings.run_method("onload")
@@ -460,7 +479,9 @@ class TestBanners(DeskFixtures, IntegrationTestCase):
 	def test_release_held_is_a_manager_post_action(self):
 		from ob_packstation.shift_run import release_shift_held_cartons
 
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[release_shift_held_cartons], ["POST"])
+		self.assertEqual(
+			frappe.allowed_http_methods_for_whitelisted_func[release_shift_held_cartons], ["POST"]
+		)
 		self.as_reader_user()
 		with self.assertRaises(frappe.PermissionError):
 			release_shift_held_cartons()

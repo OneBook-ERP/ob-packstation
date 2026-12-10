@@ -51,7 +51,7 @@ Complete Work Order, in detail:
 - The mode needs Manufacturing Settings "Make Serial No / Batch from Work Order" **off**: on, it would replace the carton codes as serial numbers. Settings and the posting job refuse Complete Work Order while it is on.
 - Pinning a Work Order: a Pack Station Manager or System Manager calls `ob_packstation.stock_posting.pin_work_order(carton, work_order)` (POST). There is no desk button for it yet. A Held carton goes back to Pending and is queued; a Failed or Cancelled carton uses the pin on its next retry or Repost.
 
-The mode is a site default, and can be overridden per item: on a Pack Station's **Other Items** row, and for the station's own default item on the Pack Station's Stock section (**Production Mode**, **Stock Basis**, **Allow Zero Valuation Rate**). "Use Site Default" follows Pack Station Settings.
+The mode is a site default, and can be overridden per item: on a Pack Station's **Other Items** row, and for the station's own default item on the Pack Station's Stock section (**Production Mode**, **Stock Basis**, **Allow Zero Valuation Rate**). "Use Site Default" follows Pack Station Settings, with one exception: on a station whose Production Mode is **Shift Close**, listed items left on "Use Site Default", and items the station does not list, are Shift Close too (Shift Close is the line's mode). An item row set explicitly to another mode keeps it.
 
 #### Pack Station Settings
 
@@ -141,7 +141,7 @@ A Work Order whose BOM has operations needs its Job Cards to report completed qu
 
 For stations whose posting mode is **Shift Close**, a carton is not posted when it is weighed. It joins the **Shift Run** of its line, shift and date (one run per line, shift and day, made on the first carton) and waits as **Awaiting Shift Close**. The **Shift Runs** list (`/desk/shift-run`) shows each run's cartons, pieces and live output kg.
 
-Setup (once): turn on stock posting in Pack Station Settings; set the shifts and the foil, work in progress and finished goods warehouses; give each station a **Workstation** (its production line; the Pack Station form warns when it is missing); give each Pack Operator an **Employee**; make for every item a default BOM with one raw material (the foil, in Kg) and the single operation **Weigh and Pack** on the line's Workstation. **The line Workstation's Production Capacity must be at least the number of items packed at the same time in one shift** (each item's Job Card occupies the workstation; the close refuses, naming the number, otherwise).
+Setup (once): run a background worker for the `long` queue (`bench worker`, or `pilot start` for the bench): the close posts in a background job, and without a worker the run stays **Closed**; turn on stock posting in Pack Station Settings; set the shifts and the foil, work in progress and finished goods warehouses; give each station a **Workstation** (its production line; the Pack Station form warns when it is missing); give each Pack Operator an **Employee**; make every item tracked with **serial numbers** when it posts by the Carton basis (each carton code becomes its Serial No; Pack and Piece items have none); make for every item a default BOM with one raw material (the foil, in Kg) and the single operation **Weigh and Pack** on the line's Workstation. **The line Workstation's Production Capacity must be at least the number of items packed at the same time in one shift** (each item's Job Card occupies the workstation; the close refuses, naming the number, otherwise).
 
 What the supervisor does (needs the **Pack Station Manager** role):
 
@@ -151,6 +151,10 @@ What the supervisor does (needs the **Pack Station Manager** role):
 4. **Close shift** locks the run and posts in a background job; the form follows it (Closed, Posting, then Posted) and shows links to each Work Order, Job Card, Material Transfer and Manufacture entry.
 5. A run that ends **Failed** shows the reason in a red banner. Everything already created is kept. Fix the cause and press **Repost**: it carries on where it stopped and nothing is created twice. Repost also restarts a Closed or Posting run whose job was lost.
 6. A carton that arrives after its run closed joins the line's open run and is flagged late (the Carton form says so).
+Item rows on a Shift Close station: an item listed on the station with Production Mode "Use Site Default", or an item the station does not list, is Shift Close too; only a row set explicitly to Receive Finished Goods or Complete Work Order is posted carton by carton.
+
+**Posting date:** the Work Order, the Material Transfer and the Manufacture entry carry the date and time the job runs, not the shift's. A Night run closed after midnight, or a Repost days later, posts on that day; the Job Card's time logs keep the shift's times.
+
 7. Cartons that could not be given a run (station without a line, no shift covering the time) are **Held**. After fixing the cause use **Carton list > Menu > Release held shift cartons**.
 8. **Material Balance** (workspace and sidebar) reports input, output, scrap and ratio per shift and item.
 
@@ -183,6 +187,8 @@ On each config pull a station may send `sync_pending` (cartons waiting to sync),
 - **Work Orders that belong to a Production Plan:** ERPNext locks the plan row before the Work Order, and the posting job locks the Work Order first. A carton posting and a desk Manufacture or cancel on the same Work Order can therefore deadlock. The job retries; the desk user sees an error and tries again. No data is harmed.
 - **Posting date:** entries carry the date the job runs, not the carton's closed time. A carton closed just before midnight, a repost days later, or Post existing cartons posts on the day it runs.
 - **Job Cards:** see "Work Orders with operations" above.
+- **Switching a station to Shift Close:** old Not Applicable, Pending or Failed cartons of that station that are posted later (Post existing cartons, the sweeper, Repost) join a run by their own closed time, which may open runs for past shifts that then need closing.
+- **Voiding a carton while a carton of the same run is received** locks the two in opposite order and can deadlock; the loser is told to try again (the station resends by itself).
 - **Pinning a Work Order:** an API only, no desk button yet.
 - **BOM process loss:** ERPNext lowers the finished quantity of a Manufacture entry by the BOM's process loss. With the Carton basis (quantity 1) that gives a fraction, and the carton is expected to fail with ERPNext's message. This is not tested; use BOMs without process loss for Carton-basis items.
 - **A carton's cancelled Stock Entry cannot be deleted:** the carton keeps a link to it (Cancelled Stock Entry), so Frappe's link check refuses the delete. This is harmless; the entry stays cancelled.
@@ -207,6 +213,10 @@ On each config pull a station may send `sync_pending` (cartons waiting to sync),
 | "Item X has submitted ... history; use a new item code or clean up first" | Use a new item code for the packed product (see above). |
 | "... changed while posting - post it again" | Another posting or a desk change touched the carton or Work Order at the same moment. Press the button again. |
 | Failed after Max Attempts | It is no longer retried. Fix the cause, then Repost (or Repost all with Stock Status Failed). |
+| **Shift Run stays Closed** (the form stops following it after 5 minutes) | No background worker runs the `long` queue. Start one (`bench worker` / `pilot start`), then press **Repost** on the run. |
+| A Shift Close item's cartons are **Posted** one by one | Its row on the station is set explicitly to Receive Finished Goods or Complete Work Order. Set it to Use Site Default or Shift Close. |
+| "Item X has no serial numbers: Shift Close with the Carton basis ..." | Enable stock tracking with serial numbers for the item (before it has stock history), or post it by Pack or Piece. |
+| Shift entries are dated the day after the shift | The close job ran after midnight (or a Repost later): entries post on the day the job runs. Close the shift before midnight to keep the date. |
 | Station Health shows no backlog, device states or version | The station runs older software; telemetry appears after it is upgraded. |
 
 ### Contributing

@@ -62,6 +62,10 @@ def validate_station_items(settings):
 				order_by="idx",
 			)
 		]
+		rows = [rows[0]] + [
+			frappe._dict(item=entry.item, row=inherit_shift_close(station, entry.row, entry.item))
+			for entry in rows[1:]
+		]
 		for entry in rows:
 			problem = item_posting_problem(
 				entry.item, effective_mode(entry.row, settings), effective_basis(entry.row, settings)
@@ -90,6 +94,11 @@ def item_posting_problem(item_code, mode, basis) -> str | None:
 		return None
 	if mode == COMPLETE and mode_a_blocked():
 		return mode_a_message()
+	if mode == SHIFT_CLOSE and basis == CARTON and not cint(item.has_serial_no):
+		return _(
+			"Item {0} has no serial numbers: Shift Close with the Carton basis makes each carton code "
+			"its Serial No; enable stock tracking with serial numbers for it, or post it by Pack or Piece"
+		).format(item_code)
 	if basis == CARTON:
 		return None
 	if cint(item.has_serial_no):
@@ -795,7 +804,9 @@ def make_receipt(posting) -> dict:
 
 def station_row(carton, station):
 	"""The overrides the carton was packed under: the station's own for its default item, else the
-	Pack Station Item row (None for an item the station does not list: site defaults)."""
+	Pack Station Item row (None for an item the station does not list: site defaults). On a Shift
+	Close station a row left on Use Site Default, or an unlisted item, is Shift Close (see
+	inherit_shift_close)."""
 	if not station:
 		return None
 	if carton.item == station.item:
@@ -807,7 +818,20 @@ def station_row(carton, station):
 		order_by="enabled desc, idx asc",
 		limit=1,
 	)
-	return rows[0] if rows else None
+	return inherit_shift_close(station, rows[0] if rows else None, carton.item)
+
+
+def inherit_shift_close(station, row, item):
+	"""Shift Close is the station's (its line's) mode: a listed item left on Use Site Default, or an
+	item the station does not list, follows it. An explicit row mode still wins. Other station modes
+	stay default-item only, so Receive and Complete Work Order resolve as they always did. Only the
+	mode is inherited, never the basis."""
+	if not station or station.get("production_mode") != SHIFT_CLOSE:
+		return row
+	if row and row.get("production_mode") not in (None, "", SITE_DEFAULT):
+		return row
+	base = (row if isinstance(row, dict) else row.as_dict()) if row else {"item": item}
+	return frappe._dict({**base, "production_mode": SHIFT_CLOSE})
 
 
 def default_item_row(station):

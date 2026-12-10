@@ -19,6 +19,7 @@ from ob_packstation.stock_posting import (
 	error_text,
 	get_settings,
 	get_station,
+	inherit_shift_close,
 	is_retryable,
 	lock_carton,
 	posting_enabled,
@@ -181,7 +182,9 @@ def get_or_create_run(line: str, shift: str, shift_date):
 
 
 def line_of(carton) -> str:
-	station = frappe.db.get_value("Pack Station", carton.station, ["station_code", "workstation"], as_dict=True)
+	station = frappe.db.get_value(
+		"Pack Station", carton.station, ["station_code", "workstation"], as_dict=True
+	)
 	line = station.workstation if station else None
 	if not line:
 		frappe.throw(
@@ -361,7 +364,10 @@ def refresh_totals(run: str):
 def add_child_row(run: str, fieldname: str, doctype: str, values: dict):
 	"""Insert a child row directly: the run document itself is not loaded, so a stale copy of it
 	(read before the lock) can never overwrite what another receipt stored."""
-	idx = (frappe.db.sql("select coalesce(max(idx), 0) from `tab%s` where parent = %%s" % doctype, run)[0][0]) + 1
+	idx = (
+		(frappe.db.sql("select coalesce(max(idx), 0) from `tab%s` where parent = %%s" % doctype, run)[0][0])
+		+ 1
+	)
 	frappe.get_doc(
 		{
 			"doctype": doctype,
@@ -407,7 +413,12 @@ def receive_into_run(code: str) -> bool:
 			raise
 		frappe.db.rollback(save_point=f"{SAVEPOINT}_receive")
 		frappe.local.message_log = []
-		values = {"stock_status": HELD, "stock_error": error_text(error), "shift_run": None, "late_for_shift": 0}
+		values = {
+			"stock_status": HELD,
+			"stock_error": error_text(error),
+			"shift_run": None,
+			"late_for_shift": 0,
+		}
 	record(code, values)
 	return True
 
@@ -424,7 +435,9 @@ def release_shift_held_cartons(station: str | None = None) -> dict:
 	if station:
 		filters["station"] = station
 	released, skipped, still_held = 0, 0, 0
-	for code in frappe.get_all("Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=RELEASE_LIMIT):
+	for code in frappe.get_all(
+		"Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=RELEASE_LIMIT
+	):
 		state, carton = lock_carton(code)
 		if not state or state.stock_status != HELD or state.stock_entry:
 			continue
@@ -445,7 +458,9 @@ def release_shift_held_cartons(station: str | None = None) -> dict:
 			still_held += 1
 			continue
 		record(code, values)
-		carton.add_comment("Info", _("Assigned to shift run {0} by {1}").format(values["shift_run"], frappe.session.user))
+		carton.add_comment(
+			"Info", _("Assigned to shift run {0} by {1}").format(values["shift_run"], frappe.session.user)
+		)
 		released += 1
 	return {"released": released, "skipped": skipped, "still_held": still_held}
 
@@ -497,7 +512,11 @@ def station_shift_hint(station) -> str | None:
 	if station.get("workstation"):
 		return None
 	settings = get_settings()
-	rows = [default_item_row(station)] + [row for row in station.get("items") or [] if row.get("enabled", 1)]
+	rows = [default_item_row(station)] + [
+		inherit_shift_close(station, row, row.get("item"))
+		for row in station.get("items") or []
+		if row.get("enabled", 1)
+	]
 	if not any(effective_mode(row, settings) == SHIFT_CLOSE for row in rows):
 		return None
 	return _(
@@ -543,7 +562,9 @@ def repost_shift_run(name: str) -> str:
 
 
 @frappe.whitelist(methods=["POST"])
-def get_close_preview(name: str, input_kg: float | str | None = None, allocation: str | dict | None = None) -> dict:
+def get_close_preview(
+	name: str, input_kg: float | str | None = None, allocation: str | dict | None = None
+) -> dict:
 	"""What closing the run with this input kg (and split) would create, and what blocks it, for
 	the supervisor's dialog (Pack Station Manager). Creates and changes nothing."""
 	frappe.only_for(MANAGER_ROLES)
