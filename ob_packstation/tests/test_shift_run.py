@@ -340,6 +340,89 @@ class TestShiftRunLateAndHeld(ShiftRunFixtures, IntegrationTestCase):
 		self.assertIn("boom", carton.stock_error)
 
 
+class TestShiftRunMore(ShiftRunFixtures, IntegrationTestCase):
+	def test_a_resent_carton_is_not_counted_or_assigned_again(self):
+		payload = {**self.payload(), "closed_at": "2026-12-09 08:00:00"}
+		first, _ = self.receive(payload)
+		run = self.carton(payload["carton_code"]).shift_run
+		again, _ = self.receive(payload)
+		self.assertFalse(again["created"])
+		self.assertEqual(self.carton(payload["carton_code"]).shift_run, run)
+		self.assertEqual(frappe.get_doc("Shift Run", run).cartons, 1)
+		self.assertEqual(len(self.runs()), 1)
+
+	def test_a_late_carton_goes_past_a_posting_or_posted_run(self):
+		for index, status in enumerate(("Posting", "Posted", "Failed")):
+			on_time, _ = self.receive_at(f"2026-12-0{index + 1} 08:00:00")
+			old = self.carton(on_time).shift_run
+			frappe.db.set_value("Shift Run", old, "status", status)
+			late, _ = self.receive_at(f"2026-12-0{index + 1} 08:30:00")
+			carton = self.carton(late)
+			self.assertTrue(carton.late_for_shift)
+			self.assertNotEqual(carton.shift_run, old)
+			self.assertEqual(frappe.db.get_value("Shift Run", old, "cartons"), 1)
+			self.assertEqual(frappe.db.get_value("Shift Run", old, "status"), status)
+
+	def test_a_late_carton_uses_the_newest_open_run_when_no_shift_covers_now(self):
+		open_run = frappe.get_doc(
+			{"doctype": "Shift Run", "line": self.line, "shift": "Day", "shift_date": "2026-12-08"}
+		).insert(ignore_permissions=True)
+		on_time, _ = self.receive_at("2026-12-09 08:00:00")
+		frappe.db.set_value("Shift Run", self.carton(on_time).shift_run, "status", "Closed")
+		self.settings_with_shifts(shifts=[SHIFTS[0]])
+		now = now_datetime().replace(hour=20, minute=0, second=0, microsecond=0)
+		with patch.object(shift_run, "now_datetime", return_value=now):
+			late, _ = self.receive_at("2026-12-09 08:30:00")
+		self.assertEqual(self.carton(late).shift_run, open_run.name)
+		self.assertTrue(self.carton(late).late_for_shift)
+
+	def test_a_run_closed_after_the_snapshot_does_not_take_a_late_carton(self):
+		"""The candidate looks Open in the snapshot but is Closed under the lock."""
+		on_time, _ = self.receive_at("2026-12-09 08:00:00")
+		frappe.db.set_value("Shift Run", self.carton(on_time).shift_run, "status", "Closed")
+		now_shift, now_date = get_shift_for(now_datetime())
+		current = frappe.get_doc(
+			{"doctype": "Shift Run", "line": self.line, "shift": now_shift, "shift_date": now_date}
+		).insert(ignore_permissions=True)
+		real = shift_run.find_run_by_name
+
+		def closed_meanwhile(name):
+			frappe.db.set_value("Shift Run", name, "status", "Closed")
+			return real(name)
+
+		with patch.object(shift_run, "find_run_by_name", side_effect=closed_meanwhile):
+			late, _ = self.receive_at("2026-12-09 08:30:00")
+		self.assertEqual(self.carton(late).stock_status, "Held")
+		self.assertFalse(self.carton(late).shift_run)
+		self.assertEqual(frappe.db.get_value("Shift Run", current.name, "cartons"), 0)
+
+	def test_release_assigns_held_cartons_once_the_line_is_set_with_posting_off(self):
+		frappe.db.set_value("Pack Station", self.station, "workstation", None)
+		code, _ = self.receive_at("2026-12-09 08:00:00")
+		self.assertEqual(self.carton(code).stock_status, "Held")
+		# Still no line: skipped.
+		self.assertEqual(
+			shift_run.release_shift_held_cartons(self.station), {"released": 0, "skipped": 1, "still_held": 0}
+		)
+		self.assertEqual(self.carton(code).stock_status, "Held")
+		frappe.db.set_value("Pack Station", self.station, "workstation", self.line)
+		result = shift_run.release_shift_held_cartons()
+		self.assertEqual(result, {"released": 1, "skipped": 0, "still_held": 0})
+		carton = self.carton(code)
+		self.assertEqual(carton.stock_status, AWAITING)
+		self.assertFalse(carton.stock_error)
+		self.assertEqual(self.run_of(code).cartons, 1)
+		self.assertEqual(shift_run.release_shift_held_cartons()["released"], 0)
+
+	def test_release_is_for_managers(self):
+		frappe.set_user("psp-station@example.com")
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				shift_run.release_shift_held_cartons()
+		finally:
+			frappe.set_user("Administrator")
+
+
 class TestShiftRunConcurrency(ShiftRunFixtures, IntegrationTestCase):
 	def make_carton(self):
 		code, _ = self.receive_at("2026-12-09 08:00:00")
@@ -370,17 +453,25 @@ class TestShiftRunConcurrency(ShiftRunFixtures, IntegrationTestCase):
 		carton = self.carton(second_code)
 		frappe.db.set_value("Carton", second_code, "shift_run", None)
 		carton.reload()
-		real = shift_run.find_run
+		real = shift_run.lookup_run
 		calls = []
 
 		def blind_first_time(*args, **kwargs):
 			calls.append(1)
 			return None if len(calls) == 1 else real(*args, **kwargs)
 
-		with patch.object(shift_run, "find_run", side_effect=blind_first_time):
+		with patch.object(shift_run, "lookup_run", side_effect=blind_first_time):
 			name = assign_to_shift_run(carton)
 		self.assertEqual(name, existing)
-		self.assertEqual(len(calls), 2)
+		self.assertEqual(len(calls), 1)
+		self.assertEqual(len(self.runs()), 1)
+
+	def test_a_run_made_by_another_path_is_reused_without_error(self):
+		run = frappe.get_doc(
+			{"doctype": "Shift Run", "line": self.line, "shift": "Day", "shift_date": "2026-12-09"}
+		).insert(ignore_permissions=True)
+		code = self.make_carton()
+		self.assertEqual(self.carton(code).shift_run, run.name)
 		self.assertEqual(len(self.runs()), 1)
 
 	def test_the_run_key_is_stored_and_hidden_from_the_form(self):

@@ -11,6 +11,7 @@ from frappe.utils import flt, get_datetime, get_time, getdate, now_datetime
 
 from ob_packstation.stock_posting import (
 	HELD,
+	MANAGER_ROLES,
 	SHIFT_CLOSE,
 	HoldCarton,
 	effective_mode,
@@ -18,6 +19,7 @@ from ob_packstation.stock_posting import (
 	get_settings,
 	get_station,
 	is_retryable,
+	lock_carton,
 	record,
 	station_row,
 )
@@ -119,6 +121,7 @@ OPEN = "Open"
 AWAITING = "Awaiting Shift Close"
 SAVEPOINT = "ob_packstation_shift_run"
 KG_PRECISION = 3
+RELEASE_LIMIT = 500
 
 
 def run_key(line: str, shift: str, shift_date) -> str:
@@ -127,24 +130,39 @@ def run_key(line: str, shift: str, shift_date) -> str:
 	return f"{line}|{shift}|{getdate(shift_date)}"
 
 
+def lookup_run(key: str):
+	"""The run with this key as this transaction's snapshot shows it (a plain read, no lock): a
+	locking read of a missing key takes a gap lock, and two first cartons of a shift would then
+	deadlock on their inserts."""
+	return frappe.db.get_value(RUN, {"run_key": key}, ["name", "status"], as_dict=True)
+
+
 def find_run(key: str):
 	"""The run with this key (name, status), read with a locking read.
 
 	A plain read at REPEATABLE READ shows the transaction's own snapshot, which cannot contain a run
 	another process committed after it started; a locking read sees the latest committed row (and
-	waits for a run another transaction is still inserting)."""
+	waits for a run another transaction is still inserting). Only for a key known to exist."""
 	return frappe.db.get_value(RUN, {"run_key": key}, ["name", "status"], as_dict=True, for_update=True)
+
+
+def find_run_by_name(name: str):
+	"""A run that is known to exist, read with a locking read (its current status)."""
+	return frappe.db.get_value(RUN, name, ["name", "status"], as_dict=True, for_update=True)
 
 
 def get_or_create_run(line: str, shift: str, shift_date):
 	"""(name, status) of the run for this line, shift and date, creating it when none exists.
 
-	Two processes may both find none and both insert: the unique run key refuses the second insert, and
-	the loser takes the run the winner created (a locking re-read, see find_run)."""
+	The lookup takes no lock; a run it shows is then locked by name. When none is shown the run is
+	inserted: if another process created it meanwhile (committed after our snapshot, or still
+	uncommitted) the unique run key refuses the insert once that process commits, and the loser
+	takes the run the winner created with a locking re-read. A deadlock or lock timeout is raised
+	for the caller's retry."""
 	key = run_key(line, shift, shift_date)
-	row = find_run(key)
+	row = lookup_run(key)
 	if row:
-		return row
+		return find_run_by_name(row.name)
 	frappe.db.savepoint(SAVEPOINT)
 	try:
 		document = frappe.get_doc(
@@ -174,23 +192,25 @@ def line_of(carton) -> str:
 
 def open_run_for_late_carton(line: str):
 	"""The line's run for the current shift when it is open (created when missing), else the line's
-	newest open run; None when the line has no open run."""
-	shift, shift_date = get_shift_for(now_datetime())
-	run = get_or_create_run(line, shift, shift_date)
-	if run.status == OPEN:
-		return run
-	rows = frappe.get_all(
-		RUN,
-		filters={"line": line, "status": OPEN},
-		fields=["name", "status"],
-		order_by="shift_date desc, creation desc",
-		limit=1,
+	newest open run; None when the line has no open run.
+
+	Every candidate is re-read under a lock and its status checked there: a run the supervisor closed
+	after this transaction's snapshot never takes a carton."""
+	try:
+		shift, shift_date = get_shift_for(now_datetime())
+	except frappe.ValidationError:
+		pass  # no shift covers now: the newest open run still takes the carton
+	else:
+		run = get_or_create_run(line, shift, shift_date)
+		if run.status == OPEN:
+			return run
+	rows = frappe.db.sql(
+		"""select name, status from `tabShift Run` where line = %s and status = %s
+		order by shift_date desc, creation desc for update""",
+		(line, OPEN),
+		as_dict=True,
 	)
-	return find_run_by_name(rows[0].name) if rows else None
-
-
-def find_run_by_name(name: str):
-	return frappe.db.get_value(RUN, name, ["name", "status"], as_dict=True, for_update=True)
+	return rows[0] if rows else None
 
 
 def assign_to_shift_run(carton) -> str:
@@ -388,3 +408,41 @@ def receive_into_run(code: str) -> bool:
 		values = {"stock_status": HELD, "stock_error": error_text(error), "shift_run": None, "late_for_shift": 0}
 	record(code, values)
 	return True
+
+
+@frappe.whitelist(methods=["POST"])
+def release_shift_held_cartons(station: str | None = None) -> dict:
+	"""Assign the Held cartons of Shift Close stations to their runs again (Pack Station Manager).
+
+	A carton is Held when it could not be assigned (its station had no line, no shift covered its
+	time). Once that is fixed this puts it in its run, whether or not stock posting is on. A carton
+	whose station still has no line is skipped; one that is still refused stays Held with the reason."""
+	frappe.only_for(MANAGER_ROLES)
+	filters = {"stock_status": HELD, "stock_entry": ["is", "not set"], "status": "Closed"}
+	if station:
+		filters["station"] = station
+	released, skipped, still_held = 0, 0, 0
+	for code in frappe.get_all("Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=RELEASE_LIMIT):
+		state, carton = lock_carton(code)
+		if not state or state.stock_status != HELD or state.stock_entry:
+			continue
+		if effective_mode(station_row(carton, get_station(carton.station)), get_settings()) != SHIFT_CLOSE:
+			continue
+		if not frappe.db.get_value("Pack Station", carton.station, "workstation"):
+			skipped += 1
+			continue
+		frappe.db.savepoint(f"{SAVEPOINT}_release")
+		try:
+			values = shift_close_values(carton)
+		except Exception as error:
+			if is_retryable(error):
+				raise
+			frappe.db.rollback(save_point=f"{SAVEPOINT}_release")
+			frappe.local.message_log = []
+			record(code, {"stock_status": HELD, "stock_error": error_text(error)})
+			still_held += 1
+			continue
+		record(code, values)
+		carton.add_comment("Info", _("Assigned to shift run {0} by {1}").format(values["shift_run"], frappe.session.user))
+		released += 1
+	return {"released": released, "skipped": skipped, "still_held": still_held}
