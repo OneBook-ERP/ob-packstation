@@ -31,7 +31,12 @@ CHARTS = ("Cartons per Day", "Cartons per Station", "Pieces per Item")
 SHIFT_CARDS = {"Open Shift Runs", "Awaiting Shift Close", "Scrap Percent Today"}
 SHIFT_CHARTS = {"Input Output Ratio by Shift"}
 # Material Balance and the productivity reports live with their own test modules.
-SHIFT_REPORTS = {"Material Balance", "Productivity by Station", "Productivity by Operator"}
+SHIFT_REPORTS = {
+	"Material Balance",
+	"Productivity by Station",
+	"Productivity by Operator",
+	"Day-End Stock",
+}
 MODULE_PATH = os.path.join(os.path.dirname(reports.__file__), "pack_station")
 
 

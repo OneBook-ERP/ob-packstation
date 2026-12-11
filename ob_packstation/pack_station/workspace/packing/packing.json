@@ -34,7 +34,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Reports",
-   "link_count": 7,
+   "link_count": 8,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -110,6 +110,17 @@
    "label": "Productivity by Operator",
    "link_count": 0,
    "link_to": "Productivity by Operator",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Day-End Stock",
+   "link_count": 0,
+   "link_to": "Day-End Stock",
    "link_type": "Report",
    "onboard": 0,
    "report_ref_doctype": "Carton",
@@ -232,7 +243,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-11 12:00:00.000000",
+ "modified": "2026-12-11 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Pack Station",
  "name": "Packing",
