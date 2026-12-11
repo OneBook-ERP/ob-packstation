@@ -1,3 +1,4 @@
+import math
 from zoneinfo import ZoneInfo
 
 import frappe
@@ -46,6 +47,7 @@ LABEL_KEYS = ["label_status", "label_printed_at", "label_skipped_by", "label_ski
 
 
 # The closed box as the station weighed it (spec 4.6); an older station sends none of these.
+BOX_NUMBER_MAX = 1_000_000
 BOX_NUMBER_KEYS = [
 	"packing_weight_grams",
 	"box_tolerance_grams",
@@ -75,7 +77,7 @@ def to_system_datetime(value, field):
 
 
 def is_number(value) -> bool:
-	return isinstance(value, int | float) and not isinstance(value, bool)
+	return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def validate_payload(payload):
@@ -480,6 +482,8 @@ def read_box(payload: dict) -> tuple[dict, list[str]]:
 	for key in BOX_NUMBER_KEYS:
 		if payload.get(key) is not None and not is_number(payload[key]):
 			frappe.throw(_("{0} must be a number").format(key), frappe.ValidationError)
+		if payload.get(key) is not None and not 0 <= payload[key] <= BOX_NUMBER_MAX:
+			frappe.throw(_("{0} must be between 0 and {1}").format(key, BOX_NUMBER_MAX), frappe.ValidationError)
 	values = {
 		"box_weighed": int(weighed),
 		"packing_weight_grams": round(payload.get("packing_weight_grams") or 0),
@@ -517,7 +521,9 @@ def box_notes(box: dict, net: int, override: bool) -> list[str]:
 		box["expected_gross_grams"],
 		box["packing_weight_grams"],
 	)
-	if expected != net + packing:
+	if not expected:
+		notes.append(_("No expected box weight was sent"))
+	elif expected != net + packing:
 		notes.append(
 			_("Expected box weight {0} g is not net {1} g + packing {2} g").format(expected, net, packing)
 		)
@@ -542,8 +548,9 @@ def read_override(payload: dict) -> tuple[dict, list[str]]:
 	values = {"box_override": 1, "override_reason": plain_text(reason) or NO_TEXT_REASON}
 	if supervisor and frappe.db.exists("Pack Operator", supervisor):
 		return {**values, "override_supervisor": supervisor}, []
-	note = _("override_supervisor {0} is not a Pack Operator").format(supervisor or _("(none)"))
-	return values, [note]
+	if not supervisor:
+		return values, [_("Box accepted by an override without a supervisor id")]
+	return values, [_("override_supervisor {0} is not a Pack Operator").format(supervisor)]
 
 
 def carton_operators(payload: dict) -> tuple[dict, list[str]]:

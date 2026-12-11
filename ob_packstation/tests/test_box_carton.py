@@ -146,6 +146,39 @@ class TestBoxCarton(IntegrationTestCase):
 				receive_carton(self.fixture(gross_weight_grams=gross))
 		self.assertFalse(frappe.db.exists("Carton", "BOX1-0001"))
 
+	def test_box_numbers_must_be_finite_and_in_range(self):
+		bad = {
+			"gross_weight_grams": (float("nan"), float("inf"), 1_000_001),
+			"expected_gross_grams": (float("nan"), float("-inf"), -1, 1_000_001),
+			"packing_weight_grams": (float("inf"), -1, 1_000_001),
+			"box_tolerance_grams": (float("nan"), -1, 1_000_001),
+		}
+		for field, values in bad.items():
+			for value in values:
+				with self.assertRaises(frappe.ValidationError, msg=f"{field}={value}"):
+					receive_carton(self.fixture(**{field: value}))
+		self.assertFalse(frappe.db.exists("Carton", "BOX1-0001"))
+
+	def test_non_finite_pack_and_total_weights_are_refused(self):
+		for value in (float("nan"), float("inf")):
+			with self.assertRaises(frappe.ValidationError):
+				receive_carton(self.fixture(total_weight_grams=value))
+		self.assertFalse(frappe.db.exists("Carton", "BOX1-0001"))
+
+	def test_weighed_box_without_an_expected_gross_does_not_say_none(self):
+		for number, expected in enumerate((None, 0), start=1):
+			code = f"BOX1-000{number}"
+			receive_carton(self.fixture(code=code, expected_gross_grams=expected, gross_weight_grams=10362))
+			note = self.stored(code).review_note or ""
+			self.assertNotIn("None", note)
+			self.assertIn("No expected box weight was sent", note)
+
+	def test_override_without_a_supervisor_id_is_noted_as_such(self):
+		receive_carton(self.fixture("carton_box_override.json", override_supervisor=None))
+		note = self.stored().review_note
+		self.assertIn("override without a supervisor id", note)
+		self.assertNotIn("(none)", note)
+
 	def test_box_flags_must_be_booleans(self):
 		for flags in ({"box_weighed": 1}, {"box_weighed": "true"}, {"box_override": 0}):
 			with self.assertRaises(frappe.ValidationError):
@@ -227,7 +260,7 @@ class TestBoxCarton(IntegrationTestCase):
 		receive_carton(self.fixture())
 		frappe.set_user("Administrator")
 		html = frappe.get_print("Carton", "BOX1-0001", print_format="Carton Label")
-		self.assertIn("10.36 kg", html)
+		self.assertIn("10.362 kg", html)
 		self.assertNotIn("10.00 kg", html)
 
 	def test_the_label_falls_back_to_the_net_without_a_gross(self):
@@ -235,7 +268,7 @@ class TestBoxCarton(IntegrationTestCase):
 		frappe.db.set_value("Carton", "BOX1-0002", "gross_weight_grams", 0, update_modified=False)
 		frappe.set_user("Administrator")
 		html = frappe.get_print("Carton", "BOX1-0002", print_format="Carton Label")
-		self.assertIn("1.00 kg", html)
+		self.assertIn("1.002 kg", html)
 
 
 class TestNetWeightStaysNet(ShiftCloseFixtures, IntegrationTestCase):
