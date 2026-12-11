@@ -3,6 +3,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
+from ob_packstation.item_standards import validate_standard_rows, validate_standards_against_stations
 from ob_packstation.shift_run import (
 	settings_shift_hint,
 	validate_break_gap,
@@ -26,6 +27,8 @@ class PackStationSettings(Document):
 		validate_shifts(self)
 		validate_ratios(self)
 		validate_break_gap(self)
+		validate_standard_rows(self)
+		validate_standards_against_stations(self)
 		if self.stock_rules_changed():
 			validate_station_items(self)
 

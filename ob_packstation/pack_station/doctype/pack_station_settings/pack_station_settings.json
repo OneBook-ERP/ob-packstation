@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-11 12:00:00.000000",
+ "modified": "2026-12-12 09:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -28,7 +28,10 @@
   "scrap_warehouse",
   "foil_warehouse",
   "wip_warehouse",
-  "fg_warehouse"
+  "fg_warehouse",
+  "box_weighing_section",
+  "default_pack_hold_seconds",
+  "default_box_hold_seconds"
  ],
  "fields": [
   {
@@ -137,7 +140,7 @@
    "fieldtype": "Table",
    "label": "Item Standards",
    "options": "Pack Item Standard",
-   "description": "Ratio override for an item"
+   "description": "Ratio, packing weight, box tolerance and hold times for an item"
   },
   {
    "fieldname": "scrap_item",
@@ -172,6 +175,25 @@
    "label": "Finished Goods Warehouse",
    "options": "Warehouse",
    "description": "Shift close receives the cartons here when the BOM names no target warehouse (else the company default)"
+  },
+  {
+   "fieldname": "box_weighing_section",
+   "fieldtype": "Section Break",
+   "label": "Box Weighing"
+  },
+  {
+   "fieldname": "default_pack_hold_seconds",
+   "fieldtype": "Int",
+   "label": "Default Pack Hold (s)",
+   "default": "10",
+   "description": "Seconds a pack must stay steady in range before it counts (1 to 60). An item may override it."
+  },
+  {
+   "fieldname": "default_box_hold_seconds",
+   "fieldtype": "Int",
+   "label": "Default Box Hold (s)",
+   "default": "3",
+   "description": "Seconds the closed box must stay steady in range (1 to 30). An item may override it."
   }
  ],
  "permissions": [

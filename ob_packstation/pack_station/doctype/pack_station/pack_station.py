@@ -3,6 +3,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
+from ob_packstation.item_standards import validate_station_against_standards
 from ob_packstation.stock_posting import (
 	DEFAULT_ITEM_OVERRIDES,
 	default_item_row,
@@ -50,6 +51,7 @@ class PackStation(Document):
 		if not 0 < (self.tolerance_grams or 0) < self.target_weight_grams:
 			frappe.throw(_("Tolerance must be greater than zero and below the target"))
 		self.validate_items()
+		validate_station_against_standards(self)
 		self.validate_stock_posting()
 
 	def validate_stock_posting(self):

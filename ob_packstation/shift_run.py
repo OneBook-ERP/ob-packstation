@@ -9,6 +9,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError, UniqueValidationError
 from frappe.utils import flt, get_datetime, get_time, getdate, now_datetime
 
+from ob_packstation.item_standards import DEFAULT_BOX_HOLD_SECONDS, DEFAULT_PACK_HOLD_SECONDS
 from ob_packstation.stock_posting import (
 	HELD,
 	MANAGER_ROLES,
@@ -42,6 +43,10 @@ def apply_defaults(settings):
 		settings.scrap_item = DEFAULT_SCRAP_ITEM
 	if not settings.get("break_gap_minutes"):
 		settings.break_gap_minutes = DEFAULT_BREAK_GAP
+	if not settings.get("default_pack_hold_seconds"):
+		settings.default_pack_hold_seconds = DEFAULT_PACK_HOLD_SECONDS
+	if not settings.get("default_box_hold_seconds"):
+		settings.default_box_hold_seconds = DEFAULT_BOX_HOLD_SECONDS
 	return settings
 
 
@@ -84,7 +89,7 @@ def validate_ratios(settings):
 		frappe.throw(_("Default Input to Output Ratio must be at least 1"))
 	seen = set()
 	for row in settings.get("item_standards") or []:
-		if (row.ratio or 0) < 1:
+		if row.ratio and row.ratio < 1:
 			frappe.throw(_("Ratio for {0} must be at least 1").format(row.item))
 		if row.item in seen:
 			frappe.throw(_("Item {0} has two standards").format(row.item))
@@ -112,7 +117,7 @@ def get_io_ratio(item: str) -> float:
 	"""Standard kg in per kg out for an item: its override, else the default."""
 	settings = apply_defaults(get_settings())
 	for row in settings.get("item_standards") or []:
-		if row.item == item:
+		if row.item == item and row.ratio:
 			return float(row.ratio)
 	return float(settings.default_io_ratio)
 

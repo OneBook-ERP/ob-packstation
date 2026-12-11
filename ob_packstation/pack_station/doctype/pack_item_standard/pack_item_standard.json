@@ -3,7 +3,7 @@
  "name": "Pack Item Standard",
  "module": "Pack Station",
  "creation": "2026-12-10 09:00:00.000000",
- "modified": "2026-12-10 09:00:00.000000",
+ "modified": "2026-12-12 09:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -11,7 +11,11 @@
  "istable": 1,
  "field_order": [
   "item",
-  "ratio"
+  "ratio",
+  "packing_weight_grams",
+  "box_tolerance_grams",
+  "pack_hold_seconds",
+  "box_hold_seconds"
  ],
  "fields": [
   {
@@ -25,10 +29,39 @@
   {
    "fieldname": "ratio",
    "fieldtype": "Float",
-   "label": "Input to Output Ratio",
-   "reqd": 1,
+   "label": "Input to Output Ratio (blank: site default)",
    "in_list_view": 1,
    "precision": "3"
+  },
+  {
+   "fieldname": "packing_weight_grams",
+   "fieldtype": "Int",
+   "label": "Packing Weight (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "Carton and cover weight added to the packs in a box weigh. 0 to 20000."
+  },
+  {
+   "fieldname": "box_tolerance_grams",
+   "fieldtype": "Int",
+   "label": "Box Tolerance (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "0: box weigh off for the item. Otherwise 10 to 2000, below the lightest accepted pack on every enabled station."
+  },
+  {
+   "fieldname": "pack_hold_seconds",
+   "fieldtype": "Int",
+   "label": "Pack Hold (s)",
+   "non_negative": 1,
+   "description": "Blank: site default. 1 to 60."
+  },
+  {
+   "fieldname": "box_hold_seconds",
+   "fieldtype": "Int",
+   "label": "Box Hold (s)",
+   "non_negative": 1,
+   "description": "Blank: site default. 1 to 30."
   }
  ],
  "permissions": [],
