@@ -25,6 +25,16 @@ class PackStation(Document):
 		from ob_packstation.shift_run import station_shift_hint
 
 		self.set_onload("shift_close_hint", station_shift_hint(self))
+		self.set_onload("floor_plan_hint", self.floor_plan_hint())
+
+	def floor_plan_hint(self) -> str | None:
+		"""An enabled station with no Floor X / Floor Y does not appear on the Floor Plan grid."""
+		if not self.enabled or ((self.floor_x or 0) >= 1 and (self.floor_y or 0) >= 1):
+			return None
+		return _(
+			"This station has no position on the Floor Plan: set Floor X and Floor Y (counting from 1) "
+			"to show it on the grid."
+		)
 
 	def validate(self):
 		if not self.is_new() and self.station_code != frappe.db.get_value(

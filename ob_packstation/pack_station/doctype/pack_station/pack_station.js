@@ -8,6 +8,8 @@ frappe.ui.form.on("Pack Station", {
 		// Decided on the server (saved settings): Shift Close mode and no line to count the cartons under.
 		const hint = (frm.doc.__onload || {}).shift_close_hint;
 		if (hint && !frm.is_new()) frm.set_intro(frappe.utils.escape_html(hint), "orange");
+		const floor_hint = (frm.doc.__onload || {}).floor_plan_hint;
+		if (floor_hint && !frm.is_new()) frm.dashboard.add_comment(frappe.utils.escape_html(floor_hint), "orange", true);
 		const allowed = frappe.user.has_role(TRACKING_ROLES);
 		frm.fields_dict.items.grid.update_docfield_property("enable_stock_tracking", "hidden", allowed ? 0 : 1);
 		if (!allowed || frm.is_new() || !frm.doc.item) return;
