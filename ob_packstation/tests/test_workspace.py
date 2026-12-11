@@ -49,6 +49,8 @@ REPORTS = {
 	"Posting Exceptions",
 	"Label Exceptions",
 	"Material Balance",
+	"Productivity by Station",
+	"Productivity by Operator",
 }
 SHORTCUTS = {
 	"Shift Run",
@@ -199,6 +201,8 @@ class TestShippedDeskFiles(IntegrationTestCase):
 			else:
 				by_card.setdefault(card, set()).add((row.link_type, row.link_to))
 		self.assertIn(("Report", "Material Balance"), by_card["Reports"])
+		for report in ("Productivity by Station", "Productivity by Operator"):
+			self.assertIn(("Report", report), by_card["Reports"])
 		self.assertIn(("DocType", "Shift Run"), by_card["Pack Station"])
 		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
 		rows = {row.label: row for row in sidebar.items}
@@ -293,7 +297,9 @@ class TestRoleGates(IntegrationTestCase):
 		self.assertEqual({row.chart_name for row in page.charts["items"]}, CHARTS)
 		self.assertEqual({row.number_card_name for row in page.number_cards["items"]}, CARDS)
 		reports = {link.link_to for card in page.cards["items"] for link in card["links"]}
-		self.assertTrue(REPORTS <= reports)
+		# the operator productivity report is manager-only: the link is hidden from the user
+		self.assertTrue(REPORTS - {"Productivity by Operator"} <= reports)
+		self.assertNotIn("Productivity by Operator", reports)
 		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
 		# settings, stations and operators are manager-only doctypes: their shortcuts are hidden
 		self.assertIn("Carton", shortcuts)
@@ -307,6 +313,8 @@ class TestRoleGates(IntegrationTestCase):
 		page.build_workspace()
 		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
 		self.assertTrue({"Pack Station Settings", "Pack Station", "Carton", "Pack Operator"} <= shortcuts)
+		reports = {link.link_to for card in page.cards["items"] for link in card["links"]}
+		self.assertIn("Productivity by Operator", reports)
 
 
 class TestPostExistingCartons(IntegrationTestCase):
