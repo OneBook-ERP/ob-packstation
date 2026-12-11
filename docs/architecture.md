@@ -10,6 +10,7 @@ For engineers. Every statement here was checked against the code on `main` (2026
 | `api.py` | The station API and the operator credential methods. |
 | `credentials.py` | PBKDF2 hashing for PINs and badges; PIN and badge format checks. |
 | `stock_posting.py` | Posting settings, effective mode and basis, the per-carton posting engine, Repost, Cancel posting, pin Work Order, Repost all, Post existing cartons, enable stock tracking, Stock Entry event handlers. |
+| `item_standards.py` | Per-item packing weight, box tolerance and hold times with the site defaults, their ranges, and the check of a box tolerance against every station's target and tolerance. |
 | `shift_run.py` | Shifts, ratios, break gap, assignment of cartons to Shift Runs, live totals, desk state, close and repost entry points. |
 | `shift_close.py` | The close engine: preview, plan, allocation, background posting, cancel guards. |
 | `status_log.py` | Station Status Log writer and the Offline sweeper. |
@@ -27,10 +28,10 @@ Naming and tracking: a "Tracked" DocType keeps a version history.
 
 | DocType | Purpose | Key fields | Notes |
 |---|---|---|---|
-| **Carton** | One closed carton. The proof record. | `carton_code` (the name), `station`, `item`, `status` (Closed or Voided), `operator`, `closed_by`, `pack_count`, `packs_per_carton`, `items_per_pack`, `qty`, `total_weight_grams`, `target_weight_grams`, `tolerance_grams`, `is_partial`, `closed_at`, `received_at`, `item_differs_from_station`, `review_note`, label fields (`label_status` Pending/Printed/Skipped, `label_printed_at`, `label_skipped_by`, `label_skip_reason`, `reprint_count`), stock fields (`stock_status`, `stock_entry`, `cancelled_stock_entry`, `stock_mode_used`, `stock_error`, `stock_posted_at`, `stock_attempts`, `company`, `warehouse`, `work_order`, `batch_no`), `shift_run`, `late_for_shift`, child table `packs`. | Tracked. Weighing fields are immutable after insert. Stock fields are written only by the posting engines. No role has delete. |
+| **Carton** | One closed carton. The proof record. | `carton_code` (the name), `station`, `item`, `status` (Closed or Voided), `operator`, `closed_by`, `pack_count`, `packs_per_carton`, `items_per_pack`, `qty`, `total_weight_grams` (the net: sum of the packs), the Box section (`box_weighed`, `packing_weight_grams`, `box_tolerance_grams`, `expected_gross_grams`, `gross_weight_grams`, `box_override`, `override_reason`, `override_supervisor`), `target_weight_grams`, `tolerance_grams`, `is_partial`, `closed_at`, `received_at`, `item_differs_from_station`, `review_note`, label fields (`label_status` Pending/Printed/Skipped, `label_printed_at`, `label_skipped_by`, `label_skip_reason`, `reprint_count`), stock fields (`stock_status`, `stock_entry`, `cancelled_stock_entry`, `stock_mode_used`, `stock_error`, `stock_posted_at`, `stock_attempts`, `company`, `warehouse`, `work_order`, `batch_no`), `shift_run`, `late_for_shift`, child table `packs`. | Tracked. Weighing fields are immutable after insert. Stock fields are written only by the posting engines. No role has delete. |
 | **Pack Station** | A weighing station. Named by `station_code`. | `item` (default item), `target_weight_grams`, `tolerance_grams`, `packs_per_carton`, `items_per_pack`, `workstation` (the line), `target_warehouse`, `production_mode`, `stock_basis`, `allow_zero_valuation_rate`, `items` (Pack Station Item), `api_user`, `enabled`, telemetry (`last_seen`, `sync_pending`, `scale_state`, `printer_state`, `software_version`), `target_pieces_per_hour`, `floor_x`, `floor_y`, `floor_zone`. | Tracked. Station code cannot change. |
 | **Pack Operator** | A person who packs. Named by `operator_id`. | `full_name`, `role` (Operator or Supervisor), `enabled`, `all_stations`, `stations`, `employee`, credential fields (`pin_hash`, `pin_salt`, `pin_iterations`, `badge_hash`, and flags `pin_set`, `badge_set` with change times). | Tracked. Never deleted: untick Enabled. Hashes are written only by Set PIN and Set Badge. |
-| **Pack Station Settings** (single) | Site configuration. | `enable_stock_posting`, `default_mode`, `default_stock_basis`, `default_target_warehouse`, `auto_submit`, `if_no_work_order`, `posting_user`, `max_attempts`, `shifts`, `break_gap_minutes`, `default_io_ratio`, `item_standards`, `scrap_item`, `scrap_warehouse`, `foil_warehouse`, `wip_warehouse`, `fg_warehouse`. | Tracked. Validated on save (shifts, ratios, break gap, and a check of every enabled station and item when posting rules change). |
+| **Pack Station Settings** (single) | Site configuration. | `enable_stock_posting`, `default_mode`, `default_stock_basis`, `default_target_warehouse`, `auto_submit`, `if_no_work_order`, `posting_user`, `max_attempts`, `shifts`, `break_gap_minutes`, `default_io_ratio`, `item_standards`, `default_pack_hold_seconds`, `default_box_hold_seconds`, `scrap_item`, `scrap_warehouse`, `foil_warehouse`, `wip_warehouse`, `fg_warehouse`. | Tracked. Validated on save (shifts, ratios, break gap, and a check of every enabled station and item when posting rules change). |
 | **Shift Run** | The tally of one line for one shift and date. Named `SR-.YYYY.-.#####`. | `line` (Workstation), `shift`, `shift_date`, `status`, `closed_at`, `run_key` (unique), `input_kg`, `output_kg`, `scrap_kg`, `io_ratio`, `standard_ratio`, `variance_kg`, `variance_pct`, `cartons`, `pieces`, `error`, tables `items` and `operators`. | Tracked. While Open, a desk save may change only `input_kg` and each item's `input_kg_allocated`. Once closed, no save. |
 | **Station Status Log** | History of Online, Offline, Scale and Printer states. | `station`, `status_kind`, `state`, `started_at`, `ended_at`, `duration_minutes`. | Written only by the system. One open row (no `ended_at`) per station and kind. |
 
@@ -42,7 +43,7 @@ Naming and tracking: a "Tracked" DocType keeps a version history.
 | Pack Station Item | Pack Station | `item`, weighing settings, `enabled`, `production_mode`, `stock_basis`, `allow_zero_valuation_rate`, `target_pieces_per_hour`, button Enable stock tracking |
 | Pack Operator Station | Pack Operator | `station` |
 | Pack Shift | Pack Station Settings | `shift_name`, `from_time`, `to_time` |
-| Pack Item Standard | Pack Station Settings | `item`, `ratio` |
+| Pack Item Standard | Pack Station Settings | `item`, `ratio` (blank or 0: the default ratio), `packing_weight_grams`, `box_tolerance_grams`, `pack_hold_seconds`, `box_hold_seconds` |
 | Shift Run Item | Shift Run | `item`, `cartons`, `pieces`, `net_kg`, `input_kg_allocated`, and the documents the close made: `work_order`, `job_card`, `material_transfer`, `stock_entry` |
 | Shift Run Operator | Shift Run | `operator`, `employee`, `cartons`, `pieces`, `first_carton_at`, `last_carton_at` |
 
@@ -74,6 +75,16 @@ erDiagram
 3. `shift_run.receive_into_run(code)`: if the carton's effective mode is Shift Close, assign it to a Shift Run (see 3.2) and return. Otherwise `stock_posting.enqueue_posting(code)`.
 4. `enqueue_posting` does nothing when posting is off. Otherwise it sets Stock Status Pending and, after the request commits, enqueues `post_carton` on the `default` queue with job id `ob_packstation_post_carton::<code>` (deduplicated). Any queue error is logged and leaves the carton Pending for the sweeper.
 5. Update `last_seen` on the station and note contact in the status log.
+
+**Box fields.** The station weighs the closed box (for an item whose Box Tolerance is above 0) and sends the result with the carton. `receive_carton` reads it in `read_box`:
+
+- Missing keys (an older station) or `box_weighed` false: stored as not box weighed, `gross_weight_grams` = `total_weight_grams` (set in `Carton.validate_box`), the packing weight and tolerance as sent.
+- Refused (ValidationError, the station quarantines the carton): `box_weighed` or `box_override` that is not true or false, a number key that is not a number, `box_weighed` true with a gross not above 0, an override without a reason, a reason or supervisor that is not text.
+- Stored and noted for review, never refused (the carton is proof): an expected gross that is not net plus packing, a weighed box outside its window without an override, an `override_supervisor` that is not a Pack Operator (kept out of the link), `box_override` sent for a box not weighed (ignored).
+- The reply carries `box_weighed`, the stored value.
+- All Box fields are read-only and immutable after insert. The patch `set_carton_gross_weights` set the gross to the net on cartons received before the upgrade.
+
+`total_weight_grams` stays the net. Shift Run `net_kg`, Material Balance, Productivity (net kg) and the Floor Plan read `total_weight_grams` (`shift_run.py` sums it into the item's `net_kg`, which Material Balance reads; `productivity.py` and `floor_plan.py` read it directly), so packing material is never counted as aluminium output. The Carton Label print format and `lookup_carton` show the gross.
 
 ### 3.2 `assign_to_shift_run(carton)`
 
@@ -181,6 +192,8 @@ stateDiagram-v2
 
 Posting error on a Shift Close carton assignment gives Held (no line, no shift, no open run). The diagram shows the transitions the code makes; it is not a full formal table.
 
+**Carton on the station** (not in the ERP): a carton on the Pi has the statuses open, weighing (the closed box waits on the scale), closed and voided. Only a closed carton is sent, so the ERP's Carton status stays Closed (or Voided) and a carton waiting for its box is not visible in ERPNext. See the station repository's architecture page.
+
 **Shift Run `status`**
 
 ```mermaid
@@ -224,6 +237,10 @@ stateDiagram-v2
 
 A carton that has been posted cannot be voided from the desk. To undo, cancel its Stock Entry in ERPNext. A carton in a closed Shift Run cannot be voided or restored.
 
+### 3.10 Item standards (`item_standards.py`)
+
+Per item, from the Pack Item Standard row of Pack Station Settings (site-wide, not per station): packing weight (0 to 20000 g), box tolerance (0, or 10 to 2000 g), pack hold (1 to 60 s), box hold (1 to 30 s). Zero or blank holds resolve to the site defaults `default_pack_hold_seconds` (10) and `default_box_hold_seconds` (3), which are themselves 1 to 60 and 1 to 30; a Single saved before the fields existed reads as 10 and 3. A box tolerance must stay below the lightest accepted pack (target minus tolerance) on the default item and every enabled item row of every enabled station that packs the item; this is checked when Pack Station Settings or a Pack Station is saved (the Station is checked against the stored tolerances, a disabled station is skipped). A box tolerance of 0 means box weigh is off for the item. There is no site default for the packing weight or box tolerance. `get_station_config` returns the resolved four values on the top level and in every entry of `items`.
+
 ## 4. Station status and offline detection
 
 - Each config pull calls `note_contact` and records the sent Scale and Printer states with `record_state`. A printer reporting `searching` is logged as `untested`.
@@ -248,6 +265,8 @@ All are in module Pack Station and in the Packing workspace.
 | Station Downtime | Station Status Log | same three |
 
 Reports show at most 5000 rows. Productivity and the Floor Plan read at most 200,000 cartons, newest first, and say so when older ones were left out.
+
+The Carton Register shows Net (g) (`total_weight_grams`), Gross (g), Box Weighed, Box Override, Override Reason and Override By, and has a filter **Overridden boxes only** (box override = 1) beside the date range, station, item, operator, stock status and label status filters.
 
 ### Number cards (10)
 

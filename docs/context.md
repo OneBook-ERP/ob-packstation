@@ -72,6 +72,7 @@ The development setup is Frappe 16.50, ERPNext 16.52.1 and India Compliance, on 
 | 8 | **No custom changes to ERPNext core DocTypes.** The app adds its own DocTypes, links to ERPNext ones, and listens to a few document events (Stock Entry, Work Order, Job Card). | The app stores its own data in its own DocTypes and only links to ERPNext ones (the Carton, Shift Run and Pack Station records link to Item, Work Order, Stock Entry and so on). No Custom Field or Property Setter is shipped. This keeps ERPNext upgrades simple. Whether Onebook Cloud accepts the custom app at all is Unconfirmed. |
 | 9 | **A posting error never refuses a carton.** The carton is always stored; its Stock Status shows what happened. | A carton is proof of packing. Stock problems are fixed afterwards by a manager (Repost). |
 | 10 | **Active time is a convention, not a clock.** Gaps between cartons longer than the break gap (default 30 min) are breaks. | There are no login or logout events. The figures are indicative, not for pay. |
+| 11 | **Weigh the closed box; net stays net.** The station weighs the closed box (expected gross = packs + the item's packing weight, within the item's box tolerance) and prints the label with that gross. `total_weight_grams` stays the net, and the gross is a separate field. | Every reader of `total_weight_grams` (Shift Run `net_kg`, Material Balance, Productivity, Floor Plan) keeps reading aluminium only, with no change, and the label and Carton Label show what was weighed. Box weigh is on per item (box tolerance above 0), because a site default would switch it on for items whose packing weight nobody measured. Packing weight and tolerance are site-wide per item, not per station. |
 
 ## 5. Glossary
 
@@ -87,7 +88,7 @@ The development setup is Frappe 16.50, ERPNext 16.52.1 and India Compliance, on 
 | Shift Run | The tally of one line for one shift on one date. |
 | Shift Close | The posting mode and the action that turns a Shift Run into ERPNext documents. |
 | Input kg | Foil put into the line during the shift, entered by the supervisor at close. |
-| Output kg | Total weight of the closed cartons of the run. |
+| Output kg | Total weight of the closed cartons of the run (net: the packs, never the packing material). |
 | Scrap | Input kg minus output kg. Derived. Includes containers not yet packed and rejects. |
 | Ratio (io_ratio) | Input kg divided by output kg. Standard is 1.15. |
 | Variance | Input above (or below) what the standard allows for the output. |
@@ -97,6 +98,11 @@ The development setup is Frappe 16.50, ERPNext 16.52.1 and India Compliance, on 
 | Material Balance | Report of input, output, scrap and ratio per shift run and item. |
 | Floor Plan | Desk page with one tile per placed station. |
 | Posting mode | How a carton becomes stock: Receive Finished Goods, Complete Work Order, or Shift Close. |
+| Box weigh | The station weighs the closed box against expected gross weight (packs plus packing weight) within the item's box tolerance before the label prints. On for an item when its Box Tolerance in the Pack Item Standard row is above 0. |
+| Packing weight, Box Tolerance | Per item on the Pack Item Standard row: weight of the empty carton and cover (g); how far the closed box may differ from the expected gross weight (g, 0 means box weigh off). |
+| Net, gross | Net is the sum of the pack weights (`total_weight_grams`). Gross is the weighed box (`gross_weight_grams`), printed on the label. Equal for a carton that was not box weighed. |
+| Box override | A supervisor accepted a box outside its window, with a reason, at the station. Shown on the Carton and in the Carton Register. |
+| Pack hold, Box hold | Seconds a pack, or the closed box, must stay steady in range at the station. Per item, with site defaults (10 and 3 seconds) in Pack Station Settings. |
 | Stock basis | What one carton posts: Carton (1 unit), Pack (pack count) or Piece (piece count). |
 | Onebook | The customer's cloud ERPNext product (production host). |
 
@@ -130,7 +136,7 @@ The status codes are Frappe's defaults for these exception types. The code raise
 
 | Method | HTTP verbs | Purpose |
 |---|---|---|
-| `get_station_config` | any | Station settings and items; also the heartbeat and telemetry channel. |
+| `get_station_config` | any | Station settings and items, including the box and hold settings; also the heartbeat and telemetry channel. |
 | `receive_carton` | any | Store one closed carton, once. |
 | `update_reprint` | any | Raise the reprint count of the station's own carton. |
 | `update_label` | POST | Record the label outcome (Printed or Skipped) once. |
@@ -152,6 +158,7 @@ Returns:
 |---|---|
 | `station_code` | The station's code. |
 | `item`, `item_name`, `target_weight_grams`, `tolerance_grams`, `packs_per_carton`, `items_per_pack` | Settings of the default item (the older single-item shape). |
+| `packing_weight_grams`, `box_tolerance_grams`, `pack_hold_seconds`, `box_hold_seconds` | The default item's resolved box settings: packing weight (0 when unset), box tolerance (0 means box weigh off), holds (the item's value, else the site default, else 10 and 3 seconds). Also in every entry of `items`. |
 | `default_item` | Item code of the default item. |
 | `items` | List of the same settings per item the operator may pick: the default first, then the enabled rows whose Item is not disabled, in table order. |
 
@@ -171,6 +178,9 @@ Side effects: stores `last_seen` and changed telemetry on the Pack Station (with
 | `qty` | yes (key must be present) | Must equal number of packs times `items_per_pack`. |
 | `pack_count`, `total_weight_grams` | numeric if present | The Carton check requires `pack_count` to equal the number of packs and `total_weight_grams` to equal the sum of pack weights, so send both. |
 | `packs_per_carton` | optional | Whole number above 0. A snapshot of the station setting when the carton opened. |
+| `box_weighed`, `box_override` | optional | true or false (anything else is refused). Missing means false (an older station). |
+| `packing_weight_grams`, `box_tolerance_grams`, `expected_gross_grams`, `gross_weight_grams` | optional | Numbers. With `box_weighed` true the gross must be above 0 (else refused). A weighed carton without an expected gross is stored with none. A carton not box weighed has its gross set to `total_weight_grams`. |
+| `override_reason`, `override_supervisor` | optional text | With `box_override` true a reason is required (else refused). An unknown supervisor is left out of the link and noted for review. |
 | `target_weight_grams`, `tolerance_grams`, `is_partial`, `closed_at`, `reprint_count` | optional | `closed_at` and `weighed_at` accept timezone-aware or naive timestamps; aware ones are converted to the system timezone. |
 | `operator_id`, `closed_by_id` | optional text | Who packed and who closed. An id the ERP does not know is left out of the link and noted for review, never refused. |
 | `label_status`, `label_printed_at`, `label_skipped_by`, `label_skip_reason` | optional | If `label_status` is sent it must be Printed or Skipped, `label_printed_at` is required, and a Skipped label needs a reason. |
@@ -180,9 +190,10 @@ Behaviour:
 - Idempotent. A carton code that already exists for the same station returns `created: false` and changes nothing, except that a label outcome sent with it is recorded if the carton's label is still Pending.
 - A code already used by another station is refused (417, "Carton code ... is already in use").
 - A new carton is stored with status Closed, then either assigned to its Shift Run (Shift Close stations) or marked Pending and queued for posting (posting on). It is stored even when posting later fails.
-- Review notes are added for an item not listed for the station, a pack count that does not match the station's packs per carton, or an items-per-pack mismatch.
+- Review notes are added for an item not listed for the station, a pack count that does not match the station's packs per carton, an items-per-pack mismatch, an expected gross that is not net plus packing, and a weighed box outside its window without an override. None of them refuses the carton.
+- Version skew: a carton without box keys (an older station) is stored as not box weighed. An older app, not knowing the keys, ignores them (it reads named fields only; not re-run against an old app here), so the station's box data would be lost on that carton: upgrade the app first.
 
-Returns: `{ "carton_code", "created", "label_status" }`.
+Returns: `{ "carton_code", "created", "label_status", "box_weighed" }` (`box_weighed` is the stored value; the station logs once when an older app's reply lacks it).
 
 #### `update_reprint(carton_code, reprint_count)`
 
@@ -208,7 +219,7 @@ The station checks PINs and badges offline against these hashes. Only salted PBK
 
 | Method | Who | Purpose |
 |---|---|---|
-| `ob_packstation.api.lookup_carton(code)` | Anyone (guest allowed) | Read-only carton summary without pack weights: code, item name, pack count, qty, total weight, closed time, partial flag, status. Returns `{}` for an unknown code. |
+| `ob_packstation.api.lookup_carton(code)` | Anyone (guest allowed) | Read-only carton summary without pack weights: code, item name, pack count, qty, total weight (net), closed time, partial flag, status, `gross_weight_grams` (what the label said) and `box_weighed`. Returns `{}` for an unknown code. |
 | `ob_packstation.api.set_pin`, `set_badge` | System Manager, POST | Set or clear an operator's credentials. |
 | `ob_packstation.stock_posting.repost_carton`, `cancel_posting`, `pin_work_order`, `repost_all`, `post_existing_cartons`, `enable_stock_tracking` | Pack Station Manager or System Manager, POST | Posting actions. |
 | `ob_packstation.stock_posting.activate_serial_batch_setting` | System Manager or Stock Manager, POST | Switch on the Stock Settings serial option. |

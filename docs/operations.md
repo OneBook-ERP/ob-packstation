@@ -61,7 +61,8 @@ Do these in order. Tick each box.
 Open **Pack Station Settings** (Packing workspace).
 
 - [ ] **Shifts**: name, from, to. Shifts must not overlap. One may cross midnight. The development site uses Morning 06:00 to 14:00, Evening 14:00 to 22:00, Night 22:00 to 06:00. The pilot values are to be confirmed with the customer.
-- [ ] **Default Input to Output Ratio**: 1.15. Add **Item Standards** rows only for items with another standard.
+- [ ] **Default Input to Output Ratio**: 1.15. Add **Item Standards** rows only for items with another standard, or that weigh the closed box (section 2.3b). A row's ratio may be left blank: the default ratio then applies.
+- [ ] **Default Pack Hold (s)** (10) and **Default Box Hold (s)** (3), under Box Weighing. The seconds a pack, or the closed box, must stay steady at the station. An item row may override them.
 - [ ] **Break Gap (minutes)**: 5 to 240, default 30. Used by productivity views.
 - [ ] **Foil Warehouse**, **Work In Progress Warehouse**, **Finished Goods Warehouse**, **Scrap Item** (needed for Shift Close). **Scrap Warehouse** is optional: scrap goes to the finished goods warehouse when it is empty. A BOM's own warehouses, if set, win.
 - [ ] **Default Mode**: Receive Finished Goods (default), Complete Work Order, or Shift Close. For the SPPI line, set the **station** to Shift Close.
@@ -79,6 +80,28 @@ For each item a station packs:
 - [ ] Serial numbers enabled when the item posts by the Carton basis. Use **Enable stock tracking** on the Pack Station (a Pack Station Manager or System Manager). It is refused for an item with submitted history: use a new item code instead.
 - [ ] A valuation rate, or "Allow Zero Valuation Rate" on the station for that item (not needed for Shift Close, where the value comes from the foil, which needs a valuation rate).
 - [ ] If it posts by Pack or Piece: the UOMs named exactly `Pack` or `Piece`, in the item's UOM Conversion table.
+
+### 2.3b Setting up an item for box weigh
+
+Box weigh is on per item. The station then weighs the closed box after the last pack and prints the label by itself. Each item is one row of the **Item Standards** table in Pack Station Settings (site-wide: the same for every station that packs the item). Fields of the row:
+
+| Field | What to enter |
+|---|---|
+| **Item** | The packed item. One row per item. |
+| **Packing Weight (g)** | Weight of the empty carton plus its cover. 0 to 20000. Blank or 0: no packing material is added. Measure it on the station's scale (supervisor, Devices, Test on the scale), see the station operations guide. |
+| **Box Tolerance (g)** | How many grams the closed box may differ from packs plus packing weight. **0 or blank switches box weigh off for the item** (the operator closes the carton with the button, as before). Otherwise 10 to 2000, and below the lightest accepted pack: target minus tolerance, on the default item and every enabled item row of every enabled station that packs the item. The save lists the station and item that breaks this. |
+| **Pack Hold (s)** | Optional. Seconds a pack must stay steady in range. 1 to 60. Blank: the site default (10). |
+| **Box Hold (s)** | Optional. Seconds the box must stay steady in range. 1 to 30. Blank: the site default (3). |
+| **Input to Output Ratio** | Optional now. Blank: the default ratio. |
+
+Steps:
+
+- [ ] Measure the packing weight and enter it.
+- [ ] Enter a Box Tolerance (a starting value is a judgment for the line, not set by this app; there is no default). Save Pack Station Settings.
+- [ ] On the station press **Refresh**. The new values apply from the next carton that opens.
+- [ ] Run one test carton: the carton in ERPNext shows the Box section with expected gross, gross and Box Weighed ticked.
+
+There is no site-wide packing weight or box tolerance: an item without a row, or with a tolerance of 0, is not box weighed. The net weight (the sum of the packs) is still what stock, the Shift Run (`net_kg`), Material Balance and Productivity use; the packing material is never counted as aluminium output. The Carton Label and the station label show the gross when the box was weighed.
 
 ### 2.4 BOMs (Shift Close)
 
@@ -187,6 +210,16 @@ Do not cancel a run's Work Order or Job Card: it is refused, because Repost reus
 
 Cartons whose station has no line, or for which no shift covers the time, are **Held**. After fixing the cause (set the Workstation, add the shift), use **Carton list > Menu > Release held shift cartons**.
 
+### 4.6 Finding overridden boxes
+
+An operator cannot accept a wrong box; a supervisor can, with one of four reasons (`Different carton or cover used`, `Box damaged or wet`, `Packs re-checked by hand`, `Other - supervisor will explain`). To list them:
+
+1. Open **Carton Register** (Packing workspace).
+2. Set the date range, and tick **Overridden boxes only**.
+3. The columns Net (g), Gross (g), Box Weighed, Box Override, Override Reason and Override By show the weights, the reason and the supervisor. Override By is empty when the supervisor was not known to the ERP, or login was off at the station (the carton's review note says which for an unknown supervisor).
+
+On the Carton form the Box section holds the same facts (read-only), with the packing weight and tolerance the station used. A carton whose box was weighed but outside its window without an override, or whose expected gross is not packs plus packing, carries a review note instead of being refused.
+
 ## 5. Troubleshooting
 
 | You see | Cause and fix |
@@ -222,6 +255,9 @@ Cartons whose station has no line, or for which no shift covers the time, are **
 | Shift entries dated the day after the shift | The job ran after midnight (or a Repost later). Entries post on the day the job runs. |
 | "... changed while posting - post it again" | Another posting touched the same carton or Work Order. Press the button again. |
 | Station Health shows no backlog, device states or version | The station runs older software. |
+| Pack Station Settings refuses to save: "Box Tolerance N g must be below the lightest accepted pack" | A station that packs this item has a target and tolerance whose lightest accepted pack is at or below the box tolerance. Lower the box tolerance or fix the station. |
+| Cartons of an item arrive with Box Weighed off although it was set up | The station has not refreshed, the station software or app is older (upgrade the app first), or the item's Box Tolerance is 0. |
+| A carton has a review note about its box weight | The box was outside its window with no override, or the expected gross is not packs plus packing. The carton is stored and counted as normal. |
 | Floor Plan: station missing from the grid | Floor X or Floor Y is 0. It is listed under Unplaced stations. Set both from 1. |
 | Printer shows Online "Printer not tested yet" | Normal after the station service starts. A Bluetooth printer is only looked for on the first print or Test. |
 
@@ -242,9 +278,10 @@ Linting uses `pre-commit` (ruff, eslint, prettier, pyupgrade): `pre-commit insta
 1. Take a backup of the site.
 2. Pull the new app version and run `bench --site <site> migrate`. Migrate installs or updates the roles, workspace, sidebar, rail entry, cards, charts, reports and the print format.
 3. Restart web, workers and the scheduler.
-4. **Upgrade the ERPNext app before the stations.** A new station on an old app can call a method the old app lacks (HTTP 417 "Failed to get method"). Label outcomes are then marked rejected on the station and not resent.
-5. A newer station sends telemetry (`sync_pending`, `scale_state`, `printer_state`, `software_version`) on the config pull. An older app ignores values it does not name, and the config still returns.
-6. Check the Packing workspace and run one test carton.
+4. **Upgrade the ERPNext app before the stations.** A new station on an old app can call a method the old app lacks (HTTP 417 "Failed to get method"). Label outcomes are then marked rejected on the station and not resent. For the box weigh in particular: an old app does not send box settings, so a new station weighs no box and holds packs 10 s, and it drops the box result of every carton it sends (the carton is stored with no gross; the station logs once that the ERP did not store the box weight). A new app with an old station is safe: its cartons are stored as not box weighed.
+5. `migrate` adds the Box fields to Carton and the box and hold fields to Pack Station Settings and Pack Item Standard, and the patch `set_carton_gross_weights` sets the gross of every earlier carton to its net. Nothing changes for an item until its Box Tolerance is set (section 2.3b).
+6. A newer station sends telemetry (`sync_pending`, `scale_state`, `printer_state`, `software_version`) on the config pull. An older app ignores values it does not name, and the config still returns.
+7. Check the Packing workspace and run one test carton.
 
 Switching a station to Shift Close later: old Not Applicable, Pending or Failed cartons of that station that are posted afterwards join a run by their own closed time, and may open runs for past shifts that then need closing.
 
