@@ -6,6 +6,7 @@ from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
 from ob_packstation import credentials, shift_run, status_log, stock_posting
+from ob_packstation.item_standards import weighing_standards
 
 LOOKUP_FIELDS = [
 	"name",
@@ -149,16 +150,17 @@ def get_calling_station() -> frappe._dict:
 ITEM_SETTINGS = ["target_weight_grams", "tolerance_grams", "packs_per_carton", "items_per_pack"]
 
 
-def item_config(row) -> dict:
-	"""One item the station may pack, in the shape of the old single-item config."""
+def item_config(row, standards: dict[str, dict]) -> dict:
+	"""One item the station may pack: the old single-item keys, then its resolved box settings."""
 	return {
 		"item": row.item,
 		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
 		**{field: row.get(field) for field in ITEM_SETTINGS},
+		**standards[row.item],
 	}
 
 
-def station_items(station: frappe._dict) -> list[dict]:
+def station_items(station: frappe._dict, standards: dict[str, dict] | None = None) -> list[dict]:
 	"""The default item first, then the enabled rows whose Item is not disabled, in table order."""
 	rows = frappe.get_all(
 		"Pack Station Item",
@@ -166,11 +168,23 @@ def station_items(station: frappe._dict) -> list[dict]:
 		fields=["item", *ITEM_SETTINGS],
 		order_by="idx asc",
 	)
-	listed = [item_config(station)]
+	if standards is None:
+		standards = weighing_standards([station.item, *(row.item for row in rows)])
+	listed = [item_config(station, standards)]
 	for row in rows:
 		if row.item != station.item and not frappe.db.get_value("Item", row.item, "disabled"):
-			listed.append(item_config(row))
+			listed.append(item_config(row, standards))
 	return listed
+
+
+def config_items(station: frappe._dict) -> list[str]:
+	"""The default item and every item row of the station, for one lookup of the box settings."""
+	rows = frappe.get_all(
+		"Pack Station Item",
+		filters={"parent": station.name, "parenttype": "Pack Station", "parentfield": "items"},
+		pluck="item",
+	)
+	return [station.item, *rows]
 
 
 # Telemetry a station may send with its config pull, shown on the Pack Station (read-only).
@@ -205,11 +219,12 @@ def get_station_config(
 	changed = changed_telemetry(station, telemetry)
 	touch_station(station, changed, log_contact=False)
 	log_pull(station.name, telemetry)
+	standards = weighing_standards(config_items(station))
 	return {
 		"station_code": station.station_code,
-		**item_config(station),
+		**item_config(station, standards),
 		"default_item": station.item,
-		"items": station_items(station),
+		"items": station_items(station, standards),
 	}
 
 
@@ -369,7 +384,7 @@ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None)
 	snapshot is checked against that snapshot (the settings when the carton opened), so a later
 	change of the settings in the ERP never notes the cartons packed before it."""
 	notes = []
-	settings = listed or item_config(station)
+	settings = listed or item_config(station, weighing_standards([station.item]))
 	if listed is None:
 		notes.append(
 			_("Carton item {0} is not one of the items of station {1} (default item {2})").format(

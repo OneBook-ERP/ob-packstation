@@ -1,4 +1,6 @@
 import datetime
+import json
+from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -15,6 +17,24 @@ from ob_packstation.api import (
 	update_reprint,
 )
 from ob_packstation.tests.site_settings import use_default_settings
+
+
+CONTRACT = Path(__file__).parent / "fixtures" / "box_contract" / "station_config.json"
+BOX_KEYS = ("packing_weight_grams", "box_tolerance_grams", "pack_hold_seconds", "box_hold_seconds")
+OLD_KEYS = (
+	"item",
+	"item_name",
+	"target_weight_grams",
+	"tolerance_grams",
+	"packs_per_carton",
+	"items_per_pack",
+)
+NO_BOX_SETTINGS = {
+	"packing_weight_grams": 0,
+	"box_tolerance_grams": 0,
+	"pack_hold_seconds": 10,
+	"box_hold_seconds": 3,
+}
 
 
 class TestStationApi(IntegrationTestCase):
@@ -92,6 +112,7 @@ class TestStationApi(IntegrationTestCase):
 			"tolerance_grams": 10,
 			"packs_per_carton": 12,
 			"items_per_pack": 100,
+			**NO_BOX_SETTINGS,
 		}
 
 	def add_station_item(self, item, enabled=1, **values):
@@ -123,6 +144,80 @@ class TestStationApi(IntegrationTestCase):
 			},
 		)
 
+	def set_item_standard(self, item, **values):
+		frappe.set_user("Administrator")
+		settings = frappe.get_doc("Pack Station Settings")
+		settings.append("item_standards", {"item": item, **values})
+		settings.save(ignore_permissions=True)
+		frappe.set_user(self.user)
+
+	def make_contract_station(self):
+		"""The two items of the contract fixture: one weighs boxes, one does not."""
+		frappe.set_user("Administrator")
+		station = frappe.get_doc("Pack Station", "API1")
+		station.update(
+			{"target_weight_grams": 1000, "tolerance_grams": 20, "packs_per_carton": 10, "items_per_pack": 100}
+		)
+		station.save(ignore_permissions=True)
+		frappe.set_user(self.user)
+		nobox = self.make_item("API-NOBOX-ITEM")
+		self.add_station_item(
+			nobox,
+			target_weight_grams=1000,
+			tolerance_grams=20,
+			packs_per_carton=10,
+			items_per_pack=100,
+		)
+		self.set_item_standard(
+			self.item,
+			packing_weight_grams=350,
+			box_tolerance_grams=50,
+			pack_hold_seconds=10,
+			box_hold_seconds=3,
+		)
+		return nobox
+
+	def test_get_station_config_sends_the_box_settings_for_every_item(self):
+		nobox = self.make_contract_station()
+		expected = json.loads(CONTRACT.read_text())["message"]
+		config = get_station_config()
+		names = {"ITEM-001": self.item, "ITEM-NOBOX": nobox}
+
+		def renamed(row):
+			return {**row, "item": names[row["item"]], "item_name": names[row["item"]]}
+
+		self.assertEqual(config["items"], [renamed(row) for row in expected["items"]])
+		for key in ("item", "item_name", *OLD_KEYS[2:], *BOX_KEYS):
+			self.assertEqual(config[key], config["items"][0][key], key)
+		self.assertEqual(config["default_item"], self.item)
+		self.assertEqual(list(config), ["station_code", *list(expected)[1:]])
+
+	def test_get_station_config_keeps_every_old_key(self):
+		self.make_contract_station()
+		config = get_station_config()
+		old = {key: config[key] for key in OLD_KEYS}
+		self.assertEqual(
+			old,
+			{
+				"item": self.item,
+				"item_name": self.item,
+				"target_weight_grams": 1000,
+				"tolerance_grams": 20,
+				"packs_per_carton": 10,
+				"items_per_pack": 100,
+			},
+		)
+		for row in config["items"]:
+			self.assertEqual(list(row)[: len(OLD_KEYS)], list(OLD_KEYS))
+			self.assertEqual(list(row)[len(OLD_KEYS) :], list(BOX_KEYS))
+		self.assertEqual(list(config)[:2], ["station_code", "item"])
+
+	def test_an_item_without_a_standard_is_sent_with_box_weigh_off(self):
+		config = get_station_config()
+		for row in (config, *config["items"]):
+			for key, value in NO_BOX_SETTINGS.items():
+				self.assertEqual(row[key], value, key)
+
 	def test_get_station_config_lists_enabled_items_after_the_default_and_keeps_the_old_keys(self):
 		second = self.make_item("API-SECOND-ITEM")
 		self.add_station_item(second)
@@ -140,6 +235,7 @@ class TestStationApi(IntegrationTestCase):
 					"tolerance_grams": 100,
 					"packs_per_carton": 6,
 					"items_per_pack": 24,
+					**NO_BOX_SETTINGS,
 				},
 			],
 		)
