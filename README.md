@@ -1,3 +1,22 @@
+## What this app is
+
+`ob_packstation` is the ERPNext side of a weigh-and-pack station project for SPPI, an aluminium-container maker. Raspberry Pi stations on the factory floor weigh packs of containers and close cartons. This app receives those cartons, keeps the station, operator and shift records, posts stock to ERPNext, and gives managers reports, number cards, a Packing workspace and a Floor Plan. The station software lives in a separate repository (`OneBook-ERP/packstation-pi`).
+
+The production process is continuous: one press feeds three weighing stations, output is counted by weight, and the foil put into the line is only known when the shift ends. So the app tallies cartons during a shift and, when the supervisor enters the input kg, creates the ERPNext Work Orders, Job Cards and stock entries with the true numbers ("Shift Close").
+
+## Documentation
+
+| Document | What it is for |
+|---|---|
+| [docs/context.md](docs/context.md) | Why the project exists, the customer process, goals, key decisions, glossary, and the station API contract. Start here. |
+| [docs/architecture.md](docs/architecture.md) | DocTypes, the posting and shift-close engines, status machines, locking, reports, scheduler jobs, roles, data flow diagrams. |
+| [docs/operations.md](docs/operations.md) | Installation, first-time setup checklist, the supervisor's shift runbook, troubleshooting, tests, upgrades, demo data to clean. |
+| [docs/branding.md](docs/branding.md) | What is branded and how to brand ERPNext and this app's workspace icon. |
+| [docs/open-points.md](docs/open-points.md) | Open decisions, customer data needed, pilot checklist, known limitations (snapshot of 2026-12-11). |
+| [docs/design/README.md](docs/design/README.md) | The design specifications and implementation plans each phase was built from. |
+
+The sections below are the detailed reference for posting, shift close and the management views.
+
 ### Pack Station
 
 Weigh and pack station
