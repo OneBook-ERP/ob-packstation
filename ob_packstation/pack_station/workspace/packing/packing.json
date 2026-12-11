@@ -34,7 +34,7 @@
    "hidden": 0,
    "is_query_report": 0,
    "label": "Reports",
-   "link_count": 8,
+   "link_count": 9,
    "onboard": 0,
    "type": "Card Break"
   },
@@ -124,6 +124,17 @@
    "link_type": "Report",
    "onboard": 0,
    "report_ref_doctype": "Carton",
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 1,
+   "label": "Station Downtime",
+   "link_count": 0,
+   "link_to": "Station Downtime",
+   "link_type": "Report",
+   "onboard": 0,
+   "report_ref_doctype": "Station Status Log",
    "type": "Link"
   },
   {
@@ -243,7 +254,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-11 14:00:00.000000",
+ "modified": "2026-12-11 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Pack Station",
  "name": "Packing",

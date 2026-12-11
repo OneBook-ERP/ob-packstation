@@ -52,6 +52,7 @@ REPORTS = {
 	"Productivity by Station",
 	"Productivity by Operator",
 	"Day-End Stock",
+	"Station Downtime",
 }
 SHORTCUTS = {
 	"Shift Run",
@@ -202,7 +203,7 @@ class TestShippedDeskFiles(IntegrationTestCase):
 			else:
 				by_card.setdefault(card, set()).add((row.link_type, row.link_to))
 		self.assertIn(("Report", "Material Balance"), by_card["Reports"])
-		for report in ("Productivity by Station", "Productivity by Operator", "Day-End Stock"):
+		for report in ("Productivity by Station", "Productivity by Operator", "Day-End Stock", "Station Downtime"):
 			self.assertIn(("Report", report), by_card["Reports"])
 		self.assertIn(("DocType", "Shift Run"), by_card["Pack Station"])
 		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
