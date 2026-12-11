@@ -1,0 +1,193 @@
+# Review package: 6dc53f8..HEAD
+
+## Commits
+4627a37 fix: refuse carton payloads without items_per_pack and qty
+
+## Files changed
+ ob_packstation/api.py            | 16 +++++++++-------
+ ob_packstation/tests/test_api.py | 26 ++++++++++++++++++++++----
+ 2 files changed, 31 insertions(+), 11 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index 7c3383a..71a1dca 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -15,20 +15,22 @@ CARTON_FIELDS = [
+ 	"total_weight_grams",
+ 	"target_weight_grams",
+ 	"tolerance_grams",
+ 	"is_partial",
+ 	"closed_at",
+ 	"reprint_count",
+ ]
+ 
+ 
+ REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
++# Without these a carton would publish a piece count that ignores the items in each pack.
++QUANTITY_FIELDS = ["items_per_pack", "qty"]
+ 
+ 
+ def to_system_datetime(value, field):
+ 	"""Naive system-time datetime; timezone-aware input is converted, naive is taken as system time."""
+ 	if not value:
+ 		return None
+ 	try:
+ 		moment = get_datetime(value)
+ 	except (ValueError, TypeError, OverflowError):
+ 		moment = None
+@@ -41,20 +43,21 @@ def to_system_datetime(value, field):
+ 
+ def is_number(value) -> bool:
+ 	return isinstance(value, int | float) and not isinstance(value, bool)
+ 
+ 
+ def validate_payload(payload):
+ 	"""Throw ValidationError unless the payload has the expected shape."""
+ 	if not isinstance(payload, dict):
+ 		frappe.throw(_("Carton payload must be an object"), frappe.ValidationError)
+ 	missing = [field for field in REQUIRED_FIELDS if not payload.get(field)]
++	missing += [field for field in QUANTITY_FIELDS if field not in payload]
+ 	if missing:
+ 		frappe.throw(_("Carton payload is missing {0}").format(", ".join(missing)), frappe.ValidationError)
+ 	validate_numbers(payload)
+ 	packs = payload["packs"]
+ 	if not isinstance(packs, list) or not all(
+ 		isinstance(pack, dict) and is_number(pack.get("sequence")) and is_number(pack.get("weight_grams"))
+ 		for pack in packs
+ 	):
+ 		frappe.throw(_("Packs must be a list of objects with numeric sequence and weight_grams"), frappe.ValidationError)
+ 	validate_quantity(payload)
+@@ -65,28 +68,26 @@ def validate_numbers(payload):
+ 	for field in ("pack_count", "total_weight_grams", "qty"):
+ 		if field in payload and not is_number(payload[field]):
+ 			frappe.throw(_("{0} must be a number").format(field), frappe.ValidationError)
+ 	if "items_per_pack" in payload:
+ 		items = payload["items_per_pack"]
+ 		if not is_number(items) or items <= 0 or items != int(items):
+ 			frappe.throw(_("items_per_pack must be a whole number greater than zero"), frappe.ValidationError)
+ 
+ 
+ def validate_quantity(payload):
+-	"""Throw ValidationError unless qty equals the packs times items per pack (1 when not sent)."""
+-	if "qty" not in payload:
+-		return
+-	expected = len(payload["packs"]) * int(payload.get("items_per_pack", 1))
++	"""Throw ValidationError unless qty equals the packs times items per pack."""
++	expected = len(payload["packs"]) * int(payload["items_per_pack"])
+ 	if payload["qty"] != expected:
+ 		frappe.throw(
+ 			_("qty {0} does not match {1} packs of {2} items").format(
+-				payload["qty"], len(payload["packs"]), payload.get("items_per_pack", 1)
++				payload["qty"], len(payload["packs"]), payload["items_per_pack"]
+ 			),
+ 			frappe.ValidationError,
+ 		)
+ 
+ 
+ def carton_exists(code) -> bool:
+ 	return bool(frappe.db.exists("Carton", code))
+ 
+ 
+ def get_calling_station() -> frappe._dict:
+@@ -161,21 +162,21 @@ def build_review_note(payload: dict, station: frappe._dict) -> str:
+ 	notes = []
+ 	if payload["item"] != station.item:
+ 		notes.append(_("Carton item {0} differs from the station item {1}").format(payload["item"], station.item))
+ 	is_full = len(payload["packs"]) == station.packs_per_carton
+ 	if bool(payload.get("is_partial")) == is_full:
+ 		notes.append(
+ 			_("{0} packs with is_partial={1}; the station packs {2} per carton").format(
+ 				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
+ 			)
+ 		)
+-	items = payload.get("items_per_pack", 1)
++	items = payload["items_per_pack"]
+ 	if items != station.items_per_pack:
+ 		notes.append(
+ 			_("{0} items per pack; the station packs {1} items per pack").format(items, station.items_per_pack)
+ 		)
+ 	return "\n".join(notes)
+ 
+ 
+ def insert_carton(payload: dict, station: frappe._dict) -> bool:
+ 	"""Insert the carton; False when a concurrent post already created it."""
+ 	document = frappe.get_doc(
+@@ -188,21 +189,22 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
+ 			"received_at": now_datetime(),
+ 			"packs": [
+ 				{
+ 					"sequence": pack["sequence"],
+ 					"weight_grams": pack["weight_grams"],
+ 					"weighed_at": to_system_datetime(pack.get("weighed_at"), "weighed_at"),
+ 				}
+ 				for pack in payload["packs"]
+ 			],
+ 			**{field: payload.get(field) for field in CARTON_FIELDS},
+-			"items_per_pack": payload.get("items_per_pack", 1),
++			"items_per_pack": int(payload["items_per_pack"]),
++			"qty": int(payload["qty"]),
+ 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
+ 		}
+ 	)
+ 	try:
+ 		document.insert(ignore_permissions=True)
+ 	except DuplicateEntryError:
+ 		return False
+ 	return True
+ 
+ 
+diff --git a/ob_packstation/tests/test_api.py b/ob_packstation/tests/test_api.py
+index a33bc6b..d11ea6e 100644
+--- a/ob_packstation/tests/test_api.py
++++ b/ob_packstation/tests/test_api.py
+@@ -313,27 +313,45 @@ class TestStationApi(IntegrationTestCase):
+ 			payload = self.payload()
+ 			payload["items_per_pack"] = value
+ 			payload["qty"] = 200
+ 			self.assert_rejected_and_not_stored(payload)
+ 
+ 	def test_non_numeric_qty_is_validation_error(self):
+ 		payload = self.payload()
+ 		payload["qty"] = "200"
+ 		self.assert_rejected_and_not_stored(payload)
+ 
+-	def test_payload_without_quantity_counts_one_item_per_pack_and_is_noted(self):
++	def test_payload_without_items_per_pack_and_qty_is_refused(self):
+ 		payload = self.payload()
+ 		del payload["items_per_pack"], payload["qty"]
++		self.assert_rejected_and_not_stored(payload)
++
++	def test_qty_without_items_per_pack_is_refused(self):
++		payload = self.payload()
++		del payload["items_per_pack"]
++		self.assert_rejected_and_not_stored(payload)
++
++	def test_items_per_pack_without_qty_is_refused(self):
++		payload = self.payload()
++		del payload["qty"]
++		self.assert_rejected_and_not_stored(payload)
++
++	def test_whole_float_qty_is_accepted_like_other_numbers(self):
++		payload = self.payload()
++		payload["qty"] = 200.0
+ 		self.assertTrue(receive_carton(payload)["created"])
+-		carton = frappe.get_doc("Carton", "API1-0001")
+-		self.assertEqual((carton.items_per_pack, carton.qty), (1, 2))
+-		self.assertIn("100", carton.review_note)
++		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "qty"), 200)
++
++	def test_fractional_qty_is_refused(self):
++		payload = self.payload()
++		payload["qty"] = 200.5
++		self.assert_rejected_and_not_stored(payload)
+ 
+ 	def test_payload_with_item_name_snapshot_is_accepted(self):
+ 		payload = self.payload()
+ 		payload["item_name"] = "Round 500ML T/T (old name)"
+ 		self.assertTrue(receive_carton(payload)["created"])
+ 		self.assertEqual(frappe.db.get_value("Carton", "API1-0001", "qty"), 200)
+ 
+ 	def test_items_per_pack_differing_from_station_is_noted_for_review(self):
+ 		payload = self.payload(weights=(500,) * 12)
+ 		payload["items_per_pack"] = 50

@@ -1,0 +1,1727 @@
+# Review package: 63d0219..HEAD
+
+## Commits
+80f061a feat: pack station reports, cards and charts
+
+## Files changed
+ .../cartons_per_day/cartons_per_day.json           |  39 ++
+ .../cartons_per_station/cartons_per_station.json   |  38 ++
+ .../pieces_per_item/pieces_per_item.json           |  39 ++
+ .../pack_station/doctype/carton/carton.json        |   5 +-
+ .../number_card/cartons_today/cartons_today.json   |  25 +
+ .../cartons_waiting_to_post.json                   |  25 +
+ .../failed_postings/failed_postings.json           |  25 +
+ .../held_no_work_order/held_no_work_order.json     |  25 +
+ .../labels_skipped_30_days.json                    |  25 +
+ .../number_card/pieces_today/pieces_today.json     |  25 +
+ .../stations_online/stations_online.json           |  26 +
+ ob_packstation/pack_station/report/__init__.py     |   0
+ .../report/carton_register/__init__.py             |   0
+ .../report/carton_register/carton_register.js      |  49 ++
+ .../report/carton_register/carton_register.json    |  30 ++
+ .../report/carton_register/carton_register.py      |  82 ++++
+ .../report/label_exceptions/__init__.py            |   0
+ .../report/label_exceptions/label_exceptions.js    |  28 ++
+ .../report/label_exceptions/label_exceptions.json  |  30 ++
+ .../report/label_exceptions/label_exceptions.py    |  43 ++
+ .../report/posting_exceptions/__init__.py          |   0
+ .../posting_exceptions/posting_exceptions.js       |  54 +++
+ .../posting_exceptions/posting_exceptions.json     |  30 ++
+ .../posting_exceptions/posting_exceptions.py       |  64 +++
+ .../pack_station/report/station_health/__init__.py |   0
+ .../report/station_health/station_health.js        |  14 +
+ .../report/station_health/station_health.json      |  30 ++
+ .../report/station_health/station_health.py        |  83 ++++
+ ob_packstation/reports.py                          | 122 +++++
+ ob_packstation/tests/test_reports.py               | 532 +++++++++++++++++++++
+ 30 files changed, 1486 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/pack_station/dashboard_chart/cartons_per_day/cartons_per_day.json b/ob_packstation/pack_station/dashboard_chart/cartons_per_day/cartons_per_day.json
+new file mode 100644
+index 0000000..8a9d452
+--- /dev/null
++++ b/ob_packstation/pack_station/dashboard_chart/cartons_per_day/cartons_per_day.json
+@@ -0,0 +1,39 @@
++{
++ "based_on": "closed_at",
++ "chart_name": "Cartons per Day",
++ "chart_type": "Count",
++ "color": "#29CD42",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Dashboard Chart",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "empty_state_message": "Closed cartons per day over the last month.",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false]]",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Cartons per Day",
++ "number_of_groups": 0,
++ "owner": "Administrator",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ],
++ "time_interval": "Daily",
++ "timeseries": 1,
++ "timespan": "Last Month",
++ "type": "Bar",
++ "use_report_chart": 0,
++ "y_axis": []
++}
+diff --git a/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json b/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json
+new file mode 100644
+index 0000000..0b4d083
+--- /dev/null
++++ b/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json
+@@ -0,0 +1,38 @@
++{
++ "chart_name": "Cartons per Station",
++ "chart_type": "Group By",
++ "color": "#5E64FF",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Dashboard Chart",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "empty_state_message": "Closed cartons per station over the last 30 days.",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
++ "group_by_based_on": "station",
++ "group_by_type": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Cartons per Station",
++ "number_of_groups": 0,
++ "owner": "Administrator",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ],
++ "timeseries": 0,
++ "type": "Bar",
++ "use_report_chart": 0,
++ "y_axis": []
++}
+diff --git a/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json b/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json
+new file mode 100644
+index 0000000..5e4fae2
+--- /dev/null
++++ b/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json
+@@ -0,0 +1,39 @@
++{
++ "aggregate_function_based_on": "qty",
++ "chart_name": "Pieces per Item",
++ "chart_type": "Group By",
++ "color": "#7575FF",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Dashboard Chart",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "empty_state_message": "Pieces packed per item over the last 30 days.",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
++ "group_by_based_on": "item",
++ "group_by_type": "Sum",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Pieces per Item",
++ "number_of_groups": 0,
++ "owner": "Administrator",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ],
++ "timeseries": 0,
++ "type": "Bar",
++ "use_report_chart": 0,
++ "y_axis": []
++}
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.json b/ob_packstation/pack_station/doctype/carton/carton.json
+index 232217a..626e029 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.json
++++ b/ob_packstation/pack_station/doctype/carton/carton.json
+@@ -1,16 +1,16 @@
+ {
+  "doctype": "DocType",
+  "name": "Carton",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 20:00:00.000000",
++ "modified": "2026-12-09 22:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "carton_code",
+   "station",
+   "item",
+   "status",
+   "operator",
+@@ -201,21 +201,22 @@
+   {
+    "fieldname": "label_skip_reason",
+    "fieldtype": "Small Text",
+    "label": "Label Skip Reason",
+    "read_only": 1
+   },
+   {
+    "fieldname": "closed_at",
+    "fieldtype": "Datetime",
+    "label": "Closed At",
+-   "read_only": 1
++   "read_only": 1,
++   "search_index": 1
+   },
+   {
+    "fieldname": "received_at",
+    "fieldtype": "Datetime",
+    "label": "Received At",
+    "read_only": 1
+   },
+   {
+    "fieldname": "company",
+    "fieldtype": "Link",
+diff --git a/ob_packstation/pack_station/number_card/cartons_today/cartons_today.json b/ob_packstation/pack_station/number_card/cartons_today/cartons_today.json
+new file mode 100644
+index 0000000..967576d
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/cartons_today/cartons_today.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "",
++ "color": "#29CD42",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"today\", false]]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Cartons today",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Cartons Today",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json b/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json
+new file mode 100644
+index 0000000..567cbc3
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "",
++ "color": "#ECAD4B",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"stock_status\", \"in\", [\"Pending\", \"Draft\"], false]]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Cartons waiting to post",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Cartons Waiting to Post",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/failed_postings/failed_postings.json b/ob_packstation/pack_station/number_card/failed_postings/failed_postings.json
+new file mode 100644
+index 0000000..3500679
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/failed_postings/failed_postings.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "",
++ "color": "#E24C4C",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"stock_status\", \"=\", \"Failed\", false]]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Failed postings",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Failed Postings",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/held_no_work_order/held_no_work_order.json b/ob_packstation/pack_station/number_card/held_no_work_order/held_no_work_order.json
+new file mode 100644
+index 0000000..37e476b
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/held_no_work_order/held_no_work_order.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "",
++ "color": "#ECAD4B",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"stock_status\", \"=\", \"Held\", false]]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Held (no Work Order)",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Held No Work Order",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/labels_skipped_30_days/labels_skipped_30_days.json b/ob_packstation/pack_station/number_card/labels_skipped_30_days/labels_skipped_30_days.json
+new file mode 100644
+index 0000000..eaf0b07
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/labels_skipped_30_days/labels_skipped_30_days.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "",
++ "color": "#ECAD4B",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"label_status\", \"=\", \"Skipped\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Labels skipped (30 days)",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Labels Skipped 30 Days",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/pieces_today/pieces_today.json b/ob_packstation/pack_station/number_card/pieces_today/pieces_today.json
+new file mode 100644
+index 0000000..f5c41b9
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/pieces_today/pieces_today.json
+@@ -0,0 +1,25 @@
++{
++ "aggregate_function_based_on": "qty",
++ "color": "#29CD42",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"today\", false]]",
++ "function": "Sum",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Pieces today",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Pieces Today",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Document Type"
++}
+diff --git a/ob_packstation/pack_station/number_card/stations_online/stations_online.json b/ob_packstation/pack_station/number_card/stations_online/stations_online.json
+new file mode 100644
+index 0000000..0ba18d8
+--- /dev/null
++++ b/ob_packstation/pack_station/number_card/stations_online/stations_online.json
+@@ -0,0 +1,26 @@
++{
++ "color": "#29CD42",
++ "creation": "2026-12-09 22:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Number Card",
++ "document_type": "Carton",
++ "dynamic_filters_json": "[]",
++ "filters_config": "[]",
++ "filters_json": "[]",
++ "function": "Count",
++ "idx": 0,
++ "is_public": 1,
++ "is_standard": 1,
++ "label": "Stations seen in the last 5 minutes",
++ "method": "ob_packstation.reports.stations_online",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Stations Online",
++ "owner": "Administrator",
++ "report_function": "Sum",
++ "show_full_number": 1,
++ "show_percentage_stats": 0,
++ "stats_time_interval": "Daily",
++ "type": "Custom"
++}
+diff --git a/ob_packstation/pack_station/report/__init__.py b/ob_packstation/pack_station/report/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/report/carton_register/__init__.py b/ob_packstation/pack_station/report/carton_register/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/report/carton_register/carton_register.js b/ob_packstation/pack_station/report/carton_register/carton_register.js
+new file mode 100644
+index 0000000..5998d34
+--- /dev/null
++++ b/ob_packstation/pack_station/report/carton_register/carton_register.js
+@@ -0,0 +1,49 @@
++// Station, item and operator filters are Autocomplete fields filled by the server: Pack Station
++// Users may run the report but cannot read stations, items or operators, which a Link filter needs.
++frappe.query_reports["Carton Register"] = {
++	filters: [
++		{
++			fieldname: "from_date",
++			label: __("From Date"),
++			fieldtype: "Date",
++			default: frappe.datetime.add_days(frappe.datetime.get_today(), -6),
++			reqd: 1,
++		},
++		{
++			fieldname: "to_date",
++			label: __("To Date"),
++			fieldtype: "Date",
++			default: frappe.datetime.get_today(),
++			reqd: 1,
++		},
++		{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
++		{ fieldname: "item", label: __("Item"), fieldtype: "Autocomplete", options: [] },
++		{ fieldname: "operator", label: __("Operator"), fieldtype: "Autocomplete", options: [] },
++		{
++			fieldname: "stock_status",
++			label: __("Stock Status"),
++			fieldtype: "Select",
++			options: ["", "Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled"],
++		},
++		{
++			fieldname: "label_status",
++			label: __("Label Status"),
++			fieldtype: "Select",
++			options: ["", "Pending", "Printed", "Skipped"],
++		},
++	],
++
++	onload(report) {
++		frappe
++			.xcall("ob_packstation.reports.filter_options")
++			.then((options) => {
++				for (const [filter, key] of [
++					["station", "stations"],
++					["item", "items"],
++					["operator", "operators"],
++				]) {
++					report.get_filter(filter).set_data(options[key]);
++				}
++			});
++	},
++};
+diff --git a/ob_packstation/pack_station/report/carton_register/carton_register.json b/ob_packstation/pack_station/report/carton_register/carton_register.json
+new file mode 100644
+index 0000000..fdff856
+--- /dev/null
++++ b/ob_packstation/pack_station/report/carton_register/carton_register.json
+@@ -0,0 +1,30 @@
++{
++ "add_total_row": 0,
++ "creation": "2026-12-09 22:00:00.000000",
++ "disable_prepared_report_automation": 1,
++ "disabled": 0,
++ "docstatus": 0,
++ "doctype": "Report",
++ "idx": 0,
++ "is_standard": "Yes",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Carton Register",
++ "owner": "Administrator",
++ "prepared_report": 0,
++ "ref_doctype": "Carton",
++ "report_name": "Carton Register",
++ "report_type": "Script Report",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ]
++}
+diff --git a/ob_packstation/pack_station/report/carton_register/carton_register.py b/ob_packstation/pack_station/report/carton_register/carton_register.py
+new file mode 100644
+index 0000000..0a324f2
+--- /dev/null
++++ b/ob_packstation/pack_station/report/carton_register/carton_register.py
+@@ -0,0 +1,82 @@
++"""Carton Register: every carton closed in a date range, with its label and stock status."""
++
++import frappe
++from frappe import _
++
++from ob_packstation.reports import (
++	LABEL_STATUSES,
++	STOCK_STATUSES,
++	cartons,
++	choice,
++	day_range,
++	equal_conditions,
++	range_conditions,
++)
++
++DEFAULT_DAYS = 7
++FIELDS = [
++	"name as carton",
++	"closed_at",
++	"station",
++	"item",
++	"operator",
++	"status",
++	"pack_count",
++	"qty",
++	"total_weight_grams",
++	"is_partial",
++	"label_status",
++	"stock_status",
++	"stock_entry",
++	"work_order",
++]
++
++
++def execute(filters=None):
++	filters = frappe._dict(filters or {})
++	start, end = day_range(filters, DEFAULT_DAYS)
++	choice(filters, "stock_status", STOCK_STATUSES)
++	choice(filters, "label_status", LABEL_STATUSES)
++	conditions = range_conditions(start, end) + equal_conditions(
++		filters,
++		{
++			"station": "station",
++			"item": "item",
++			"operator": "operator",
++			"stock_status": "stock_status",
++			"label_status": "label_status",
++		},
++	)
++	rows, message = cartons(FIELDS, conditions)
++	return columns(), rows, message
++
++
++def columns():
++	return [
++		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
++		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
++		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
++		{"fieldname": "operator", "label": _("Operator"), "fieldtype": "Data", "width": 110},
++		{"fieldname": "status", "label": _("Status"), "fieldtype": "Data", "width": 80},
++		{"fieldname": "pack_count", "label": _("Packs"), "fieldtype": "Int", "width": 70},
++		{"fieldname": "qty", "label": _("Pieces"), "fieldtype": "Int", "width": 80},
++		{"fieldname": "total_weight_grams", "label": _("Weight (g)"), "fieldtype": "Int", "width": 100},
++		{"fieldname": "is_partial", "label": _("Partial"), "fieldtype": "Check", "width": 70},
++		{"fieldname": "label_status", "label": _("Label"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "stock_status", "label": _("Stock Status"), "fieldtype": "Data", "width": 110},
++		{
++			"fieldname": "stock_entry",
++			"label": _("Stock Entry"),
++			"fieldtype": "Link",
++			"options": "Stock Entry",
++			"width": 150,
++		},
++		{
++			"fieldname": "work_order",
++			"label": _("Work Order"),
++			"fieldtype": "Link",
++			"options": "Work Order",
++			"width": 150,
++		},
++	]
+diff --git a/ob_packstation/pack_station/report/label_exceptions/__init__.py b/ob_packstation/pack_station/report/label_exceptions/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js
+new file mode 100644
+index 0000000..62f0561
+--- /dev/null
++++ b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js
+@@ -0,0 +1,28 @@
++// Skipped labels: the station supervisor who skipped each one and the reason they gave.
++frappe.query_reports["Label Exceptions"] = {
++	filters: [
++		{
++			fieldname: "from_date",
++			label: __("From Date"),
++			fieldtype: "Date",
++			default: frappe.datetime.add_days(frappe.datetime.get_today(), -29),
++			reqd: 1,
++		},
++		{
++			fieldname: "to_date",
++			label: __("To Date"),
++			fieldtype: "Date",
++			default: frappe.datetime.get_today(),
++			reqd: 1,
++		},
++		{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
++		{ fieldname: "skipped_by", label: __("Skipped By"), fieldtype: "Autocomplete", options: [] },
++	],
++
++	onload(report) {
++		frappe.xcall("ob_packstation.reports.filter_options").then((options) => {
++			report.get_filter("station").set_data(options.stations);
++			report.get_filter("skipped_by").set_data(options.operators);
++		});
++	},
++};
+diff --git a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.json b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.json
+new file mode 100644
+index 0000000..69fe3e2
+--- /dev/null
++++ b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.json
+@@ -0,0 +1,30 @@
++{
++ "add_total_row": 0,
++ "creation": "2026-12-09 22:00:00.000000",
++ "disable_prepared_report_automation": 1,
++ "disabled": 0,
++ "docstatus": 0,
++ "doctype": "Report",
++ "idx": 0,
++ "is_standard": "Yes",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Label Exceptions",
++ "owner": "Administrator",
++ "prepared_report": 0,
++ "ref_doctype": "Carton",
++ "report_name": "Label Exceptions",
++ "report_type": "Script Report",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ]
++}
+diff --git a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py
+new file mode 100644
+index 0000000..e905666
+--- /dev/null
++++ b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py
+@@ -0,0 +1,43 @@
++"""Label Exceptions: cartons whose label was skipped, who skipped it and why."""
++
++import frappe
++from frappe import _
++
++from ob_packstation.reports import cartons, day_range, equal_conditions, operator_names, range_conditions
++
++DEFAULT_DAYS = 30
++FIELDS = [
++	"name as carton",
++	"closed_at",
++	"station",
++	"item",
++	"operator",
++	"label_skipped_by",
++	"label_skip_reason",
++	"reprint_count",
++]
++
++
++def execute(filters=None):
++	filters = frappe._dict(filters or {})
++	conditions = [["label_status", "=", "Skipped"], *range_conditions(*day_range(filters, DEFAULT_DAYS))]
++	conditions += equal_conditions(filters, {"station": "station", "skipped_by": "label_skipped_by"})
++	rows, message = cartons(FIELDS, conditions)
++	names = operator_names(row.label_skipped_by for row in rows)
++	for row in rows:
++		row.skipped_by_name = names.get(row.label_skipped_by)
++	return columns(), rows, message
++
++
++def columns():
++	return [
++		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
++		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
++		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "label_skipped_by", "label": _("Skipped By"), "fieldtype": "Data", "width": 110},
++		{"fieldname": "skipped_by_name", "label": _("Skipped By Name"), "fieldtype": "Data", "width": 150},
++		{"fieldname": "label_skip_reason", "label": _("Reason"), "fieldtype": "Small Text", "width": 280},
++		{"fieldname": "operator", "label": _("Packed By"), "fieldtype": "Data", "width": 110},
++		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
++		{"fieldname": "reprint_count", "label": _("Reprints"), "fieldtype": "Int", "width": 80},
++	]
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/__init__.py b/ob_packstation/pack_station/report/posting_exceptions/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js
+new file mode 100644
+index 0000000..a529010
+--- /dev/null
++++ b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js
+@@ -0,0 +1,54 @@
++// Failed and Held cartons. Managers get a Repost button per row (the server checks the role too).
++const OB_REPOST_ROLES = ["Pack Station Manager", "System Manager"];
++
++frappe.query_reports["Posting Exceptions"] = {
++	filters: [
++		{
++			fieldname: "stock_status",
++			label: __("Stock Status"),
++			fieldtype: "Select",
++			options: ["", "Failed", "Held"],
++		},
++		{ fieldname: "from_date", label: __("From Date"), fieldtype: "Date" },
++		{ fieldname: "to_date", label: __("To Date"), fieldtype: "Date" },
++		{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
++		{ fieldname: "item", label: __("Item"), fieldtype: "Autocomplete", options: [] },
++	],
++
++	formatter(value, row, column, data, default_formatter) {
++		if (column.fieldname === "repost") {
++			if (!data || !data.repost || !frappe.user.has_role(OB_REPOST_ROLES)) return "";
++			const carton = frappe.utils.escape_html(data.repost);
++			return `<button class="btn btn-xs btn-default ob-repost" data-carton="${carton}">${__(
++				"Repost"
++			)}</button>`;
++		}
++		return default_formatter(value, row, column, data);
++	},
++
++	onload(report) {
++		frappe.xcall("ob_packstation.reports.filter_options").then((options) => {
++			report.get_filter("station").set_data(options.stations);
++			report.get_filter("item").set_data(options.items);
++		});
++		report.page.wrapper.on("click", ".ob-repost", (event) => {
++			const carton = $(event.currentTarget).attr("data-carton");
++			frappe.confirm(__("Post carton {0} again now?", [carton]), () => {
++				frappe
++					.call({
++						method: "ob_packstation.stock_posting.repost_carton",
++						args: { code: carton },
++						freeze: true,
++						freeze_message: __("Posting {0}", [carton]),
++					})
++					.then((r) => {
++						frappe.show_alert({
++							message: __("Carton {0}: {1}", [carton, r.message || __("queued")]),
++							indicator: "green",
++						});
++						report.refresh();
++					});
++			});
++		});
++	},
++};
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.json b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.json
+new file mode 100644
+index 0000000..91c3b6d
+--- /dev/null
++++ b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.json
+@@ -0,0 +1,30 @@
++{
++ "add_total_row": 0,
++ "creation": "2026-12-09 22:00:00.000000",
++ "disable_prepared_report_automation": 1,
++ "disabled": 0,
++ "docstatus": 0,
++ "doctype": "Report",
++ "idx": 0,
++ "is_standard": "Yes",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Posting Exceptions",
++ "owner": "Administrator",
++ "prepared_report": 0,
++ "ref_doctype": "Carton",
++ "report_name": "Posting Exceptions",
++ "report_type": "Script Report",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ]
++}
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py
+new file mode 100644
+index 0000000..9f8607b
+--- /dev/null
++++ b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py
+@@ -0,0 +1,64 @@
++"""Posting Exceptions: Failed and Held cartons, why, and a Repost action for managers.
++
++No date range by default: an unresolved failure stays listed however old it is. The stock_status
++index bounds the query, and a chosen range (at most MAX_DAYS) narrows it further."""
++
++import frappe
++from frappe import _
++
++from ob_packstation.reports import (
++	EXCEPTION_STATUSES,
++	cartons,
++	choice,
++	day_range,
++	equal_conditions,
++	range_conditions,
++)
++
++FIELDS = [
++	"name as carton",
++	"closed_at",
++	"station",
++	"item",
++	"qty",
++	"stock_status",
++	"stock_attempts",
++	"stock_error",
++	"work_order",
++	"modified",
++]
++
++
++def execute(filters=None):
++	filters = frappe._dict(filters or {})
++	status = choice(filters, "stock_status", EXCEPTION_STATUSES)
++	conditions = [["stock_status", "in", [status] if status else list(EXCEPTION_STATUSES)]]
++	if filters.get("from_date") or filters.get("to_date"):
++		conditions += range_conditions(*day_range(filters, 30))
++	conditions += equal_conditions(filters, {"station": "station", "item": "item"})
++	rows, message = cartons(FIELDS, conditions)
++	for row in rows:
++		row.repost = row.carton
++	return columns(), rows, message
++
++
++def columns():
++	return [
++		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
++		{"fieldname": "stock_status", "label": _("Stock Status"), "fieldtype": "Data", "width": 100},
++		{"fieldname": "stock_error", "label": _("Error"), "fieldtype": "Small Text", "width": 320},
++		{"fieldname": "stock_attempts", "label": _("Attempts"), "fieldtype": "Int", "width": 80},
++		{"fieldname": "repost", "label": _("Action"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
++		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
++		{"fieldname": "qty", "label": _("Pieces"), "fieldtype": "Int", "width": 80},
++		{
++			"fieldname": "work_order",
++			"label": _("Work Order"),
++			"fieldtype": "Link",
++			"options": "Work Order",
++			"width": 150,
++		},
++		{"fieldname": "modified", "label": _("Last Changed"), "fieldtype": "Datetime", "width": 160},
++	]
+diff --git a/ob_packstation/pack_station/report/station_health/__init__.py b/ob_packstation/pack_station/report/station_health/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/report/station_health/station_health.js b/ob_packstation/pack_station/report/station_health/station_health.js
+new file mode 100644
+index 0000000..2c83c24
+--- /dev/null
++++ b/ob_packstation/pack_station/report/station_health/station_health.js
+@@ -0,0 +1,14 @@
++// A station is online when it called the server in the last 5 minutes (any config pull or sync).
++frappe.query_reports["Station Health"] = {
++	filters: [],
++
++	formatter(value, row, column, data, default_formatter) {
++		const formatted = default_formatter(value, row, column, data);
++		if (column.fieldname === "station" && data) {
++			const colour = data.online ? "green" : "red";
++			const title = data.online ? __("Online") : __("Offline");
++			return `<span class="indicator-pill ${colour}" title="${title}">${formatted}</span>`;
++		}
++		return formatted;
++	},
++};
+diff --git a/ob_packstation/pack_station/report/station_health/station_health.json b/ob_packstation/pack_station/report/station_health/station_health.json
+new file mode 100644
+index 0000000..3707bdf
+--- /dev/null
++++ b/ob_packstation/pack_station/report/station_health/station_health.json
+@@ -0,0 +1,30 @@
++{
++ "add_total_row": 0,
++ "creation": "2026-12-09 22:00:00.000000",
++ "disable_prepared_report_automation": 1,
++ "disabled": 0,
++ "docstatus": 0,
++ "doctype": "Report",
++ "idx": 0,
++ "is_standard": "Yes",
++ "modified": "2026-12-09 22:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Station Health",
++ "owner": "Administrator",
++ "prepared_report": 0,
++ "ref_doctype": "Carton",
++ "report_name": "Station Health",
++ "report_type": "Script Report",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ]
++}
+diff --git a/ob_packstation/pack_station/report/station_health/station_health.py b/ob_packstation/pack_station/report/station_health/station_health.py
+new file mode 100644
+index 0000000..2f73479
+--- /dev/null
++++ b/ob_packstation/pack_station/report/station_health/station_health.py
+@@ -0,0 +1,83 @@
++"""Station Health: when each station last called the server, and what it reported then."""
++
++import frappe
++from frappe import _
++from frappe.query_builder.functions import Count
++from frappe.utils import add_days, get_datetime, getdate, now_datetime
++
++from ob_packstation.reports import ROW_LIMIT, online_since
++
++FIELDS = [
++	"name as station",
++	"enabled",
++	"item",
++	"last_seen",
++	"sync_pending",
++	"scale_state",
++	"printer_state",
++	"software_version",
++]
++
++
++def execute(filters=None):
++	"""One row per station. The report's roles gate it: Pack Station Users may run it although they
++	cannot open Pack Station records, so stations are read without the doctype permission."""
++	stations = frappe.qb.get_query("Pack Station", fields=FIELDS, order_by="name asc", limit=ROW_LIMIT).run(
++		as_dict=True
++	)
++	if not stations:
++		return columns(), []
++	now = now_datetime()
++	since = online_since()
++	today = cartons_today()
++	for row in stations:
++		seen = get_datetime(row.last_seen) if row.last_seen else None
++		row.minutes_since_seen = round((now - seen).total_seconds() / 60, 1) if seen else None
++		row.online = int(bool(seen and seen >= since))
++		row.cartons_today = today.get(row.station, 0)
++	return columns(), stations
++
++
++def cartons_today() -> dict:
++	"""Closed cartons per station since midnight in the site timezone (uses the closed_at index)."""
++	carton = frappe.qb.DocType("Carton")
++	start = get_datetime(getdate())
++	rows = (
++		frappe.qb.from_(carton)
++		.select(carton.station, Count("*"))
++		.where(
++			(carton.closed_at >= start)
++			& (carton.closed_at < get_datetime(add_days(start, 1)))
++			& (carton.status == "Closed")
++		)
++		.groupby(carton.station)
++	).run()
++	return dict(rows)
++
++
++def columns():
++	return [
++		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 100},
++		{"fieldname": "enabled", "label": _("Enabled"), "fieldtype": "Check", "width": 80},
++		{"fieldname": "online", "label": _("Online"), "fieldtype": "Check", "width": 80},
++		{"fieldname": "last_seen", "label": _("Last Seen"), "fieldtype": "Datetime", "width": 160},
++		{
++			"fieldname": "minutes_since_seen",
++			"label": _("Minutes Since Seen"),
++			"fieldtype": "Float",
++			"precision": 1,
++			"width": 140,
++		},
++		{"fieldname": "sync_pending", "label": _("Waiting to Sync"), "fieldtype": "Int", "width": 120},
++		{"fieldname": "scale_state", "label": _("Scale"), "fieldtype": "Data", "width": 110},
++		{"fieldname": "printer_state", "label": _("Printer"), "fieldtype": "Data", "width": 110},
++		{"fieldname": "software_version", "label": _("Version"), "fieldtype": "Data", "width": 100},
++		{"fieldname": "cartons_today", "label": _("Cartons Today"), "fieldtype": "Int", "width": 110},
++		{
++			"fieldname": "item",
++			"label": _("Default Item"),
++			"fieldtype": "Link",
++			"options": "Item",
++			"width": 150,
++		},
++	]
+diff --git a/ob_packstation/reports.py b/ob_packstation/reports.py
+new file mode 100644
+index 0000000..0b209c0
+--- /dev/null
++++ b/ob_packstation/reports.py
+@@ -0,0 +1,122 @@
++"""Shared code of the Pack Station script reports, and the number card that is not a plain count.
++
++Queries are built with `frappe.qb` (values are parameters, never pasted into SQL). Carton queries
++apply the session user's permissions; dates are whole days in the site timezone, the timezone
++Frappe stores Datetime fields in; date ranges are bounded and results stop at ROW_LIMIT rows.
++"""
++
++import datetime
++
++import frappe
++from frappe import _
++from frappe.utils import add_days, get_datetime, getdate, now_datetime, nowdate
++
++REPORT_ROLES = ("Pack Station Manager", "Pack Station User", "System Manager")
++MAX_DAYS = 366
++ROW_LIMIT = 5000
++ONLINE_MINUTES = 5
++STOCK_STATUSES = ("Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled")
++EXCEPTION_STATUSES = ("Failed", "Held")
++LABEL_STATUSES = ("Pending", "Printed", "Skipped")
++
++
++def day_range(filters, default_days: int) -> tuple[datetime.datetime, datetime.datetime]:
++	"""[start, end) covering the whole From and To days; defaults to the last `default_days` days."""
++	to_date = getdate(filters.get("to_date") or nowdate())
++	from_date = getdate(filters.get("from_date") or add_days(to_date, 1 - default_days))
++	if from_date > to_date:
++		frappe.throw(_("From Date must be on or before To Date"))
++	if (to_date - from_date).days + 1 > MAX_DAYS:
++		frappe.throw(_("Choose a date range of at most {0} days").format(MAX_DAYS))
++	return get_datetime(from_date), get_datetime(add_days(to_date, 1))
++
++
++def range_conditions(start, end) -> list:
++	return [["closed_at", ">=", start], ["closed_at", "<", end]]
++
++
++def choice(filters, field: str, allowed) -> str | None:
++	value = filters.get(field)
++	if value and value not in allowed:
++		frappe.throw(_("{0} is not a valid {1}").format(value, frappe.unscrub(field)))
++	return value or None
++
++
++def equal_conditions(filters, mapping: dict) -> list:
++	"""[[column, "=", value]] for each filter that is set (filter name -> Carton column)."""
++	return [[column, "=", filters[name]] for name, column in mapping.items() if filters.get(name)]
++
++
++def cartons(fields, conditions, order_by="closed_at desc") -> tuple[list, str | None]:
++	"""Cartons the session user may read, newest first, at most ROW_LIMIT, with a note if cut."""
++	rows = frappe.qb.get_query(
++		"Carton",
++		fields=fields,
++		filters=conditions,
++		order_by=order_by,
++		limit=ROW_LIMIT + 1,
++		ignore_permissions=False,
++	).run(as_dict=True)
++	if len(rows) > ROW_LIMIT:
++		message = _("Showing the first {0} cartons; narrow the filters to see the rest")
++		return rows[:ROW_LIMIT], message.format(ROW_LIMIT)
++	return rows, None
++
++
++def online_since() -> datetime.datetime:
++	return now_datetime() - datetime.timedelta(minutes=ONLINE_MINUTES)
++
++
++@frappe.whitelist()
++def stations_online(filters=None) -> dict:
++	"""Number card: stations that called the server in the last ONLINE_MINUTES minutes."""
++	frappe.only_for(REPORT_ROLES)
++	count = frappe.db.count("Pack Station", {"last_seen": [">=", online_since()]})
++	return {"value": count, "fieldtype": "Int", "route": ["query-report", "Station Health"]}
++
++
++@frappe.whitelist()
++def filter_options() -> dict:
++	"""Choices for the station, item and operator filters of the reports.
++
++	Pack Station Users read cartons and reports but not stations, items or operators, so the report
++	filters are Autocomplete fields filled from here rather than Link fields (a Link filter needs
++	read access to the linked record)."""
++	frappe.only_for(REPORT_ROLES)
++	stations = frappe.get_all("Pack Station", pluck="name", order_by="name asc", limit=ROW_LIMIT)
++	codes = set(frappe.get_all("Pack Station", pluck="item", filters={"item": ["is", "set"]}))
++	codes.update(
++		frappe.get_all(
++			"Pack Station Item", pluck="item", filters={"parenttype": "Pack Station", "item": ["is", "set"]}
++		)
++	)
++	names = {}
++	if codes:
++		names = dict(
++			frappe.get_all(
++				"Item", fields=["name", "item_name"], filters={"name": ["in", list(codes)]}, as_list=True
++			)
++		)
++	items = [{"value": code, "label": label(code, names.get(code))} for code in sorted(codes)]
++	operators = [
++		{"value": row.name, "label": label(row.name, row.full_name)}
++		for row in frappe.get_all(
++			"Pack Operator", fields=["name", "full_name"], order_by="name asc", limit=ROW_LIMIT
++		)
++	]
++	return {"stations": stations, "items": items, "operators": operators}
++
++
++def label(code: str, name: str | None) -> str:
++	return f"{code}: {name}" if name and name != code else code
++
++
++def operator_names(codes) -> dict:
++	codes = [code for code in set(codes) if code]
++	if not codes:
++		return {}
++	return dict(
++		frappe.get_all(
++			"Pack Operator", fields=["name", "full_name"], filters={"name": ["in", codes]}, as_list=True
++		)
++	)
+diff --git a/ob_packstation/tests/test_reports.py b/ob_packstation/tests/test_reports.py
+new file mode 100644
+index 0000000..4acd478
+--- /dev/null
++++ b/ob_packstation/tests/test_reports.py
+@@ -0,0 +1,532 @@
++import datetime
++import json
++import os
++from unittest.mock import patch
++
++import frappe
++from frappe.desk.doctype.dashboard_chart.dashboard_chart import get as get_chart
++from frappe.desk.doctype.number_card.number_card import get_result
++from frappe.desk.query_report import run
++from frappe.modules.import_file import import_file_by_path
++from frappe.tests import IntegrationTestCase
++from frappe.utils import add_days, add_to_date, getdate, now_datetime
++
++from ob_packstation import reports
++from ob_packstation.tests.site_settings import use_default_settings
++
++REPORTS = ("Carton Register", "Station Health", "Posting Exceptions", "Label Exceptions")
++REPORT_ROLES = {"Pack Station Manager", "Pack Station User", "System Manager"}
++CARDS = {
++	"Cartons Today": "today",
++	"Pieces Today": "pieces",
++	"Cartons Waiting to Post": "waiting",
++	"Failed Postings": "failed",
++	"Held No Work Order": "held",
++	"Stations Online": "online",
++	"Labels Skipped 30 Days": "skipped",
++}
++CHARTS = ("Cartons per Day", "Cartons per Station", "Pieces per Item")
++MODULE_PATH = os.path.join(os.path.dirname(reports.__file__), "pack_station")
++
++
++class TestPackStationReports(IntegrationTestCase):
++	"""Reports, number cards and charts over cartons seeded inside the test transaction."""
++
++	def setUp(self):
++		# Cleanups run last-in first-out: roll back first, then drop cached chart data and the user.
++		for chart in CHARTS:
++			self.addCleanup(frappe.cache.delete_key, f"chart-data:{chart}")
++		self.addCleanup(frappe.set_user, "Administrator")
++		self.addCleanup(frappe.db.rollback)
++		use_default_settings(self)
++		frappe.set_user("Administrator")
++		self.items = frappe.get_all("Item", filters={"disabled": 0}, limit=2, pluck="name", order_by="name")
++		self.assertEqual(len(self.items), 2)
++		self.station = self.make_station("PSR1", self.items[0])
++		self.other_station = self.make_station("PSR2", self.items[1])
++		self.operator = self.make_operator("PSR-OP1")
++		self.other_operator = self.make_operator("PSR-OP2")
++		self.sequence = 0
++		self.today = getdate()
++
++	# -- fixtures ---------------------------------------------------------------
++
++	def make_station(self, code, item, **values):
++		return (
++			frappe.get_doc(
++				{
++					"doctype": "Pack Station",
++					"station_code": code,
++					"item": item,
++					"target_weight_grams": 500,
++					"tolerance_grams": 10,
++					"packs_per_carton": 2,
++					"items_per_pack": 12,
++					**values,
++				}
++			)
++			.insert()
++			.name
++		)
++
++	def make_operator(self, operator_id):
++		return (
++			frappe.get_doc(
++				{
++					"doctype": "Pack Operator",
++					"operator_id": operator_id,
++					"full_name": f"Name {operator_id}",
++					"role": "Operator",
++					"enabled": 1,
++					"all_stations": 1,
++				}
++			)
++			.insert()
++			.name
++		)
++
++	def make_carton(self, closed_at=None, station=None, item=None, operator=None, packs=2, **values):
++		"""A carton of `packs` packs of 12 pieces; stock fields are written as the posting job would."""
++		self.sequence += 1
++		stock = {key: values.pop(key) for key in list(values) if key.startswith("stock_")}
++		carton = frappe.get_doc(
++			{
++				"doctype": "Carton",
++				"carton_code": f"PSR-{self.sequence:04d}",
++				"station": station or self.station,
++				"item": item or self.items[0],
++				"operator": operator or self.operator,
++				"status": "Closed",
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"packs_per_carton": 2,
++				"items_per_pack": 12,
++				"pack_count": packs,
++				"total_weight_grams": 500 * packs,
++				"packs": [{"sequence": n + 1, "weight_grams": 500} for n in range(packs)],
++				"closed_at": closed_at or now_datetime(),
++				**values,
++			}
++		).insert()
++		if stock:
++			frappe.db.set_value("Carton", carton.name, stock, update_modified=False)
++		return carton.name
++
++	def make_user(self, email, *roles):
++		user = frappe.get_doc(
++			{"doctype": "User", "email": email, "first_name": "Reports", "send_welcome_email": 0}
++		).insert()
++		if roles:
++			user.add_roles(*roles)
++		return email
++
++	def run_report(self, name, **filters):
++		result = run(name, filters=filters, ignore_prepared_report=True)
++		return result["result"], result["columns"], result.get("message")
++
++	def names(self, rows, key="carton"):
++		return [row[key] for row in rows]
++
++	def card(self, name):
++		"""The card's number as the desk computes it, for the session user."""
++		card = frappe.get_doc("Number Card", name)
++		if card.type == "Custom":
++			return frappe.get_attr(card.method)(filters=card.filters_json)["value"]
++		return get_result(card.as_dict(), card.filters_json)
++
++	def chart(self, name):
++		data = get_chart(chart_name=name, refresh=1) or {"labels": [], "datasets": [{"values": []}]}
++		return dict(zip(data["labels"], data["datasets"][0]["values"], strict=True))
++
++	def at(self, day, hour=10, minute=0):
++		return datetime.datetime.combine(day, datetime.time(hour, minute))
++
++	# -- shipped records --------------------------------------------------------
++
++	def test_reports_are_standard_script_reports_on_carton_for_the_pack_station_roles(self):
++		for name in REPORTS:
++			report = frappe.get_doc("Report", name)
++			self.assertEqual(report.report_type, "Script Report", name)
++			self.assertEqual(report.is_standard, "Yes", name)
++			self.assertEqual(report.module, "Pack Station", name)
++			self.assertEqual(report.ref_doctype, "Carton", name)
++			self.assertEqual({row.role for row in report.roles}, REPORT_ROLES, name)
++
++	def test_cards_and_charts_are_standard_public_records_of_the_module(self):
++		for name in CARDS:
++			card = frappe.get_doc("Number Card", name)
++			self.assertTrue(card.is_standard and card.is_public, name)
++			self.assertEqual(card.module, "Pack Station", name)
++			self.assertEqual(card.document_type, "Carton", name)
++		for name in CHARTS:
++			chart = frappe.get_doc("Dashboard Chart", name)
++			self.assertTrue(chart.is_standard and chart.is_public, name)
++			self.assertEqual(chart.module, "Pack Station", name)
++			self.assertEqual({row.role for row in chart.roles}, REPORT_ROLES, name)
++		self.assertEqual(frappe.db.count("Number Card", {"module": "Pack Station"}), len(CARDS))
++		self.assertEqual(frappe.db.count("Dashboard Chart", {"module": "Pack Station"}), len(CHARTS))
++
++	def test_importing_the_shipped_files_again_creates_no_duplicates(self):
++		for folder, doctype, names in (
++			("number_card", "Number Card", CARDS),
++			("dashboard_chart", "Dashboard Chart", CHARTS),
++			("report", "Report", REPORTS),
++		):
++			files = sorted(os.listdir(os.path.join(MODULE_PATH, folder)))
++			shipped = [name for name in files if not name.startswith("_")]
++			self.assertEqual(len(shipped), len(names), folder)
++			for name in shipped:
++				import_file_by_path(os.path.join(MODULE_PATH, folder, name, f"{name}.json"), force=True)
++			for name in names:
++				self.assertEqual(frappe.db.count(doctype, {"name": name}), 1, name)
++			self.assertEqual(frappe.db.count(doctype, {"module": "Pack Station"}), len(names), doctype)
++
++	def test_the_closed_at_index_backs_the_date_ranges(self):
++		self.assertTrue(frappe.get_meta("Carton").get_field("closed_at").search_index)
++		indexes = frappe.db.sql("show index from `tabCarton` where Column_name = 'closed_at'")
++		self.assertTrue(indexes)
++
++	# -- roles -----------------------------------------------------------------
++
++	def test_a_pack_station_user_can_run_every_report_and_card(self):
++		self.make_carton(stock_status="Failed", label_status="Skipped", label_skip_reason="Printer jam")
++		frappe.set_user(self.make_user("psr-user@example.com", "Pack Station User"))
++		for name in REPORTS:
++			rows, columns, _message = self.run_report(name)
++			self.assertTrue(columns, name)
++			self.assertIsInstance(rows, list, name)
++		for name in CARDS:
++			self.assertGreaterEqual(self.card(name), 0, name)
++		for name in CHARTS:
++			self.assertIsInstance(self.chart(name), dict, name)
++
++	def test_a_user_without_the_roles_cannot_run_reports_or_cards(self):
++		frappe.set_user(self.make_user("psr-plain@example.com"))
++		for name in REPORTS:
++			with self.assertRaises(frappe.PermissionError, msg=name):
++				self.run_report(name)
++		with self.assertRaises(frappe.PermissionError):
++			reports.stations_online()
++		with self.assertRaises(frappe.PermissionError):
++			reports.filter_options()
++
++	# -- carton register --------------------------------------------------------
++
++	def test_carton_register_lists_cartons_in_the_range_newest_first(self):
++		old = self.make_carton(self.at(add_days(self.today, -3)))
++		first = self.make_carton(self.at(self.today, 9))
++		second = self.make_carton(self.at(self.today, 11), packs=1, is_partial=1)
++		self.make_carton(self.at(add_days(self.today, -40)))
++		rows, columns, _message = self.run_report(
++			"Carton Register", from_date=add_days(self.today, -7), to_date=self.today, station=self.station
++		)
++		self.assertEqual(self.names(rows), [second, first, old])
++		fields = [column["fieldname"] for column in columns]
++		for field in (
++			"carton",
++			"closed_at",
++			"station",
++			"item",
++			"operator",
++			"status",
++			"pack_count",
++			"qty",
++			"total_weight_grams",
++			"is_partial",
++			"label_status",
++			"stock_status",
++			"stock_entry",
++		):
++			self.assertIn(field, fields)
++		by_name = {row["carton"]: row for row in rows}
++		self.assertEqual(by_name[second]["qty"], 12)
++		self.assertEqual(by_name[second]["is_partial"], 1)
++		self.assertEqual(by_name[first]["qty"], 24)
++
++	def test_carton_register_respects_every_filter(self):
++		plain = self.make_carton()
++		other_station = self.make_carton(station=self.other_station)
++		other_item = self.make_carton(item=self.items[1])
++		other_operator = self.make_carton(operator=self.other_operator)
++		failed = self.make_carton(stock_status="Failed")
++		skipped = self.make_carton(label_status="Skipped", label_skip_reason="No paper")
++		ours = {plain, other_item, other_operator, failed, skipped}
++
++		def register(**filters):
++			rows, _columns, _message = self.run_report("Carton Register", **filters)
++			return set(self.names(rows)) & (ours | {other_station})
++
++		self.assertEqual(register(station=self.station), ours)
++		self.assertEqual(register(station=self.other_station), {other_station})
++		self.assertEqual(register(station=self.station, item=self.items[1]), {other_item})
++		self.assertEqual(register(operator=self.other_operator), {other_operator})
++		self.assertEqual(register(station=self.station, stock_status="Failed"), {failed})
++		self.assertEqual(register(station=self.station, label_status="Skipped"), {skipped})
++		self.assertEqual(
++			register(station=self.station, stock_status="Not Applicable", label_status="Pending"),
++			{plain, other_item, other_operator},
++		)
++
++	def test_carton_register_dates_are_whole_days_in_the_site_timezone(self):
++		midnight = datetime.datetime.combine(self.today, datetime.time.min)
++		yesterday_late = self.make_carton(midnight - datetime.timedelta(seconds=30))
++		today_early = self.make_carton(midnight + datetime.timedelta(seconds=30))
++		today_late = self.make_carton(midnight + datetime.timedelta(hours=23, minutes=59, seconds=59))
++		rows, _columns, _message = self.run_report(
++			"Carton Register", from_date=self.today, to_date=self.today, station=self.station
++		)
++		self.assertEqual(set(self.names(rows)), {today_early, today_late})
++		rows, _columns, _message = self.run_report(
++			"Carton Register", from_date=add_days(self.today, -1), to_date=add_days(self.today, -1)
++		)
++		self.assertIn(yesterday_late, self.names(rows))
++		self.assertNotIn(today_early, self.names(rows))
++
++	def test_carton_register_defaults_to_the_last_seven_days(self):
++		recent = self.make_carton(self.at(add_days(self.today, -6)))
++		older = self.make_carton(self.at(add_days(self.today, -7)))
++		rows, _columns, _message = self.run_report("Carton Register", station=self.station)
++		self.assertIn(recent, self.names(rows))
++		self.assertNotIn(older, self.names(rows))
++
++	def test_carton_register_refuses_a_reversed_or_overlong_range(self):
++		with self.assertRaisesRegex(frappe.ValidationError, "From Date must be on or before To Date"):
++			self.run_report("Carton Register", from_date=self.today, to_date=add_days(self.today, -1))
++		with self.assertRaisesRegex(frappe.ValidationError, "at most 366 days"):
++			self.run_report("Carton Register", from_date=add_days(self.today, -366), to_date=self.today)
++		rows, _columns, _message = self.run_report(
++			"Carton Register", from_date=add_days(self.today, -365), to_date=self.today
++		)
++		self.assertIsInstance(rows, list)
++
++	def test_carton_register_refuses_an_unknown_status(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.run_report("Carton Register", stock_status="Bogus")
++		with self.assertRaises(frappe.ValidationError):
++			self.run_report("Carton Register", label_status="Bogus")
++
++	def test_carton_register_stops_at_the_row_limit_and_says_so(self):
++		for _n in range(3):
++			self.make_carton()
++		with patch.object(reports, "ROW_LIMIT", 2):
++			rows, _columns, message = self.run_report("Carton Register", station=self.station)
++		self.assertEqual(len(rows), 2)
++		self.assertIn("first 2", message)
++		rows, _columns, message = self.run_report("Carton Register", station=self.station)
++		self.assertEqual(len(rows), 3)
++		self.assertFalse(message)
++
++	# -- station health ---------------------------------------------------------
++
++	def test_station_health_shows_age_telemetry_and_online_within_five_minutes(self):
++		now = now_datetime()
++		frappe.db.set_value(
++			"Pack Station",
++			self.station,
++			{
++				"last_seen": add_to_date(now, minutes=-2),
++				"sync_pending": 3,
++				"scale_state": "ok",
++				"printer_state": "paper_out",
++				"software_version": "1.4.0",
++			},
++		)
++		frappe.db.set_value("Pack Station", self.other_station, "last_seen", add_to_date(now, minutes=-10))
++		silent = self.make_station("PSR3", self.items[0])
++		self.make_carton()
++		self.make_carton(self.at(add_days(self.today, -1)))
++		rows, columns, _message = self.run_report("Station Health")
++		by_station = {row["station"]: row for row in rows}
++		fields = [column["fieldname"] for column in columns]
++		for field in (
++			"station",
++			"last_seen",
++			"minutes_since_seen",
++			"online",
++			"sync_pending",
++			"scale_state",
++			"printer_state",
++			"software_version",
++			"cartons_today",
++		):
++			self.assertIn(field, fields)
++		online = by_station[self.station]
++		self.assertEqual(online["online"], 1)
++		self.assertAlmostEqual(online["minutes_since_seen"], 2, delta=1)
++		self.assertEqual(online["sync_pending"], 3)
++		self.assertEqual(online["printer_state"], "paper_out")
++		self.assertEqual(online["software_version"], "1.4.0")
++		self.assertEqual(online["cartons_today"], 1)
++		self.assertEqual(by_station[self.other_station]["online"], 0)
++		self.assertEqual(by_station[self.other_station]["cartons_today"], 0)
++		self.assertEqual(by_station[silent]["online"], 0)
++		self.assertIsNone(by_station[silent]["minutes_since_seen"])
++
++	# -- posting exceptions -----------------------------------------------------
++
++	def test_posting_exceptions_lists_failed_and_held_with_error_and_repost(self):
++		failed = self.make_carton(
++			stock_status="Failed", stock_error="Item has no valuation rate", stock_attempts=5
++		)
++		held = self.make_carton(stock_status="Held", stock_error="No open Work Order")
++		self.make_carton(stock_status="Posted")
++		self.make_carton(stock_status="Pending")
++		self.make_carton(stock_status="Cancelled")
++		self.make_carton()
++		rows, columns, _message = self.run_report("Posting Exceptions", station=self.station)
++		self.assertEqual(set(self.names(rows)), {failed, held})
++		by_name = {row["carton"]: row for row in rows}
++		self.assertEqual(by_name[failed]["stock_error"], "Item has no valuation rate")
++		self.assertEqual(by_name[failed]["stock_attempts"], 5)
++		self.assertEqual(by_name[held]["stock_status"], "Held")
++		self.assertEqual(by_name[failed]["repost"], failed)
++		self.assertIn("repost", [column["fieldname"] for column in columns])
++		rows, _columns, _message = self.run_report(
++			"Posting Exceptions", station=self.station, stock_status="Held"
++		)
++		self.assertEqual(self.names(rows), [held])
++
++	def test_posting_exceptions_keeps_old_failures_unless_a_range_is_chosen(self):
++		old = self.make_carton(self.at(add_days(self.today, -200)), stock_status="Failed")
++		rows, _columns, _message = self.run_report("Posting Exceptions", station=self.station)
++		self.assertEqual(self.names(rows), [old])
++		rows, _columns, _message = self.run_report(
++			"Posting Exceptions",
++			station=self.station,
++			from_date=add_days(self.today, -30),
++			to_date=self.today,
++		)
++		self.assertEqual(rows, [])
++		with self.assertRaises(frappe.ValidationError):
++			self.run_report("Posting Exceptions", stock_status="Posted")
++
++	# -- label exceptions -------------------------------------------------------
++
++	def test_label_exceptions_lists_skipped_labels_with_who_and_why(self):
++		skipped = self.make_carton(
++			label_status="Skipped", label_skipped_by=self.other_operator, label_skip_reason="Printer jam"
++		)
++		self.make_carton(label_status="Printed", label_printed_at=now_datetime())
++		self.make_carton()
++		self.make_carton(
++			self.at(add_days(self.today, -45)), label_status="Skipped", label_skip_reason="Too old"
++		)
++		rows, columns, _message = self.run_report("Label Exceptions", station=self.station)
++		self.assertEqual(self.names(rows), [skipped])
++		row = rows[0]
++		self.assertEqual(row["label_skipped_by"], self.other_operator)
++		self.assertEqual(row["skipped_by_name"], f"Name {self.other_operator}")
++		self.assertEqual(row["label_skip_reason"], "Printer jam")
++		self.assertEqual(row["operator"], self.operator)
++		self.assertIn("label_skip_reason", [column["fieldname"] for column in columns])
++		rows, _columns, _message = self.run_report("Label Exceptions", skipped_by=self.operator)
++		self.assertNotIn(skipped, self.names(rows))
++
++	# -- empty site -------------------------------------------------------------
++
++	def test_an_empty_site_gives_empty_reports_zero_cards_and_empty_charts(self):
++		with patch.object(frappe.db, "commit", side_effect=AssertionError("no commit in this test")):
++			for table in (
++				"Carton Pack",
++				"Carton",
++				"Pack Station Item",
++				"Pack Station",
++				"Pack Operator Station",
++				"Pack Operator",
++			):
++				frappe.db.delete(table)
++			for name in REPORTS:
++				rows, columns, _message = self.run_report(name)
++				self.assertEqual(rows, [], name)
++				self.assertTrue(columns, name)
++			for name in CARDS:
++				self.assertEqual(self.card(name), 0, name)
++			for name in CHARTS:
++				self.assertFalse(any(self.chart(name).values()), name)
++			self.assertEqual(reports.filter_options(), {"stations": [], "items": [], "operators": []})
++
++	# -- number cards -----------------------------------------------------------
++
++	def test_number_cards_count_the_right_cartons(self):
++		before = {name: self.card(name) for name in CARDS}
++		midnight = datetime.datetime.combine(self.today, datetime.time.min)
++		self.make_carton(midnight + datetime.timedelta(seconds=30))
++		self.make_carton(packs=1, stock_status="Pending")
++		self.make_carton(stock_status="Draft")
++		self.make_carton(midnight - datetime.timedelta(seconds=30), stock_status="Failed")
++		self.make_carton(self.at(add_days(self.today, -3)), stock_status="Held")
++		self.make_carton(stock_status="Posted", label_status="Skipped", label_skip_reason="Jam")
++		self.make_carton(self.at(add_days(self.today, -29)), label_status="Skipped", label_skip_reason="Jam")
++		self.make_carton(self.at(add_days(self.today, -45)), label_status="Skipped", label_skip_reason="Jam")
++		self.make_carton(status="Voided")
++		frappe.db.set_value(
++			"Pack Station", self.station, "last_seen", add_to_date(now_datetime(), minutes=-4)
++		)
++		frappe.db.set_value(
++			"Pack Station", self.other_station, "last_seen", add_to_date(now_datetime(), minutes=-6)
++		)
++		frappe.set_user(self.make_user("psr-cards@example.com", "Pack Station User"))
++		after = {name: self.card(name) for name in CARDS}
++		expected = {
++			"Cartons Today": 4,
++			"Pieces Today": 24 + 12 + 24 + 24,
++			"Cartons Waiting to Post": 2,
++			"Failed Postings": 1,
++			"Held No Work Order": 1,
++			"Stations Online": 1,
++			"Labels Skipped 30 Days": 2,
++		}
++		self.assertEqual({name: after[name] - before[name] for name in CARDS}, expected)
++
++	def test_the_stations_card_links_to_station_health(self):
++		value = reports.stations_online()
++		self.assertEqual(value["route"], ["query-report", "Station Health"])
++		self.assertEqual(value["fieldtype"], "Int")
++
++	# -- charts -----------------------------------------------------------------
++
++	def test_charts_return_series(self):
++		before = {name: self.chart(name) for name in CHARTS}
++		self.make_carton()
++		self.make_carton(packs=1)
++		self.make_carton(station=self.other_station, item=self.items[1])
++		self.make_carton(self.at(add_days(self.today, -1)))
++		self.make_carton(self.at(add_days(self.today, -45)))
++		self.make_carton(status="Voided")
++		after = {name: self.chart(name) for name in CHARTS}
++
++		def grew(name):
++			return {
++				label: value - before[name].get(label, 0)
++				for label, value in after[name].items()
++				if value != before[name].get(label, 0)
++			}
++
++		self.assertEqual(sum(grew("Cartons per Day").values()), 4)
++		self.assertEqual(max(grew("Cartons per Day").values()), 3)
++		self.assertEqual(
++			grew("Cartons per Station"),
++			{self.title("Pack Station", self.station): 3, self.title("Pack Station", self.other_station): 1},
++		)
++		self.assertEqual(
++			grew("Pieces per Item"),
++			{self.title("Item", self.items[0]): 24 + 12 + 24, self.title("Item", self.items[1]): 24},
++		)
++
++	def title(self, doctype, name):
++		field = frappe.get_meta(doctype).title_field
++		return frappe.db.get_value(doctype, name, field) if field else name
++
++	# -- filter options ---------------------------------------------------------
++
++	def test_filter_options_list_stations_items_and_operators_for_report_users(self):
++		frappe.set_user(self.make_user("psr-options@example.com", "Pack Station User"))
++		options = reports.filter_options()
++		self.assertIn(self.station, options["stations"])
++		item_values = [option["value"] for option in options["items"]]
++		self.assertIn(self.items[0], item_values)
++		self.assertIn(self.items[1], item_values)
++		self.assertIn(
++			{"value": self.operator, "label": f"{self.operator}: Name {self.operator}"}, options["operators"]
++		)
++		self.assertEqual(json.loads(json.dumps(options)), options)

@@ -1,0 +1,1122 @@
+# Review package: b41326e..HEAD
+
+## Commits
+166efe7 feat: enable stock tracking actions
+
+## Files changed
+ .../doctype/pack_station/pack_station.js           |  48 ++++
+ .../pack_station_item/pack_station_item.json       |  11 +-
+ .../pack_station_settings/pack_station_settings.js |  30 +++
+ ob_packstation/stock_posting.py                    | 286 +++++++++++++++++----
+ ob_packstation/tests/test_enable_tracking.py       | 245 ++++++++++++++++++
+ ob_packstation/tests/test_stock_posting.py         | 140 +++++++++-
+ ob_packstation/tests/test_stock_posting_wo.py      |  14 +
+ 7 files changed, 727 insertions(+), 47 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.js b/ob_packstation/pack_station/doctype/pack_station/pack_station.js
+new file mode 100644
+index 0000000..b923aee
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.js
+@@ -0,0 +1,48 @@
++// "Enable stock tracking" for the station's default item (form button) and for each listed item
++// (the button in its row). The server decides what may change and refuses items with history.
++frappe.ui.form.on("Pack Station", {
++	refresh(frm) {
++		if (frm.is_new() || !frm.doc.item) return;
++		frm.add_custom_button(
++			__("Enable stock tracking"),
++			() => enable_stock_tracking(frm, frm.doc.item),
++			__("Stock")
++		);
++	},
++});
++
++frappe.ui.form.on("Pack Station Item", {
++	enable_stock_tracking(frm, cdt, cdn) {
++		const row = locals[cdt][cdn];
++		if (!row.item) return;
++		if (frm.is_dirty()) {
++			frappe.msgprint(__("Save the station first: stock tracking follows its saved settings."));
++			return;
++		}
++		enable_stock_tracking(frm, row.item);
++	},
++});
++
++function enable_stock_tracking(frm, item) {
++	frappe.confirm(
++		__(
++			"Make {0} a stock item? When it posts by Carton and serial numbers are active, each carton code becomes its Serial No. ERPNext does not let this be undone once stock has been posted.",
++			[frappe.utils.escape_html(item).bold()]
++		),
++		() =>
++			frappe.call({
++				method: "ob_packstation.stock_posting.enable_stock_tracking",
++				type: "POST",
++				args: { item },
++				freeze: true,
++				callback: (r) => {
++					if (!r.message) return;
++					frappe.msgprint({
++						title: __("Stock tracking"),
++						message: frappe.utils.escape_html(r.message.message),
++						indicator: r.message.changed.length ? "green" : "blue",
++					});
++				},
++			})
++	);
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+index c498e6e..ea1d98f 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+@@ -1,30 +1,31 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station Item",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 18:00:00.000000",
++ "modified": "2026-12-09 23:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "item",
+   "target_weight_grams",
+   "tolerance_grams",
+   "packs_per_carton",
+   "items_per_pack",
+   "enabled",
+   "production_mode",
+   "stock_basis",
+-  "allow_zero_valuation_rate"
++  "allow_zero_valuation_rate",
++  "enable_stock_tracking"
+  ],
+  "fields": [
+   {
+    "fieldname": "item",
+    "fieldtype": "Link",
+    "label": "Item",
+    "options": "Item",
+    "reqd": 1,
+    "in_list_view": 1
+   },
+@@ -77,18 +78,24 @@
+    "label": "Stock Basis",
+    "options": "Use Site Default\nCarton\nPack\nPiece",
+    "default": "Use Site Default"
+   },
+   {
+    "fieldname": "allow_zero_valuation_rate",
+    "fieldtype": "Check",
+    "label": "Allow Zero Valuation Rate",
+    "default": "0",
+    "description": "Post at a zero rate when the item has no valuation rate; off, such a carton fails"
++  },
++  {
++   "fieldname": "enable_stock_tracking",
++   "fieldtype": "Button",
++   "label": "Enable stock tracking",
++   "description": "Make this item a stock item, with the carton codes as serial numbers when it posts by Carton (Pack Station Manager)"
+   }
+  ],
+  "permissions": [],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": [],
+  "istable": 1
+ }
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js
+new file mode 100644
+index 0000000..e06b4e3
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js
+@@ -0,0 +1,30 @@
++// The one-time switch serial numbers need: Stock Settings "Activate Serial / Batch No for Item".
++frappe.ui.form.on("Pack Station Settings", {
++	refresh(frm) {
++		frm.add_custom_button(
++			__("Activate serial numbers"),
++			() =>
++				frappe.confirm(
++					__(
++						"Switch on 'Activate Serial / Batch No for Item' in Stock Settings? Carton serial numbers need it. ERPNext does not let it be switched off again once items have serial numbers."
++					),
++					() =>
++						frappe.call({
++							method: "ob_packstation.stock_posting.activate_serial_batch_setting",
++							type: "POST",
++							args: { confirm: 1 },
++							freeze: true,
++							callback: (r) => {
++								if (!r.message) return;
++								frappe.show_alert({
++									message: r.message.message,
++									indicator: r.message.changed ? "green" : "blue",
++								});
++								frm.reload_doc();
++							},
++						})
++				),
++			__("Stock")
++		);
++	},
++});
+diff --git a/ob_packstation/stock_posting.py b/ob_packstation/stock_posting.py
+index 1e348dc..bffc5c7 100644
+--- a/ob_packstation/stock_posting.py
++++ b/ob_packstation/stock_posting.py
+@@ -1,19 +1,19 @@
+ """Stock posting for received cartons: settings, effective mode and basis, and the checks they need."""
+ 
+ from contextlib import contextmanager
+ from functools import partial
+ 
+ import frappe
+ from frappe import _
+ from frappe.query_builder.functions import Sum
+-from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, strip_html_tags
++from frappe.utils import add_to_date, cint, cstr, flt, get_datetime, now_datetime, strip_html_tags
+ 
+ RECEIVE = "Receive Finished Goods"
+ COMPLETE = "Complete Work Order"
+ SITE_DEFAULT = "Use Site Default"
+ CARTON = "Carton"
+ 
+ 
+ def get_settings():
+ 	"""The site's Pack Station Settings (defaults apply until a manager saves them)."""
+ 	return frappe.get_cached_doc("Pack Station Settings")
+@@ -258,30 +258,27 @@ def sweep_pending(now=None) -> int:
+ 	return sum(start_job(code) for code in codes)
+ 
+ 
+ def post_carton(code: str) -> str | None:
+ 	"""Post one carton as stock; the carton's stock status afterwards.
+ 
+ 	The Carton row is locked and its stock entry re-checked first, and the entry is created in
+ 	the same transaction as the link, so repeated or concurrent calls create one entry. A posting
+ 	error leaves no entry and the carton Failed with the reason; it never raises for that."""
+ 	settings = get_settings()
+-	state = frappe.db.get_value(
+-		"Carton", code, ["stock_status", "stock_entry", "stock_attempts"], as_dict=True, for_update=True
+-	)
++	state, carton = lock_carton(code)
+ 	if not state:
+ 		return None
+ 	if not posting_enabled(settings) or state.stock_entry or state.stock_status not in (PENDING, FAILED):
+ 		return state.stock_status
+ 	if state.stock_status == FAILED and cint(state.stock_attempts) >= max_attempts(settings):
+ 		return FAILED
+-	carton = frappe.get_doc("Carton", code)
+ 	if carton.status != "Closed":
+ 		return record(
+ 			code, {"stock_status": NOT_APPLICABLE, "stock_error": _("Carton was voided before it was posted")}
+ 		)
+ 	attempts = cint(state.stock_attempts) + 1
+ 	frappe.db.savepoint(SAVEPOINT)
+ 	try:
+ 		with run_as(settings.posting_user or "Administrator"):
+ 			values = make_entry(carton, settings)
+ 		values["stock_attempts"] = attempts
+@@ -292,20 +289,59 @@ def post_carton(code: str) -> str | None:
+ 			# Not the carton's fault: the whole transaction must run again, so nothing is recorded.
+ 			raise retry_error(error) from error
+ 		frappe.db.rollback(save_point=SAVEPOINT)
+ 		frappe.local.message_log = []
+ 		status = HELD if isinstance(error, HoldCarton) else FAILED
+ 		return record(
+ 			code, {"stock_status": status, "stock_error": error_text(error), "stock_attempts": attempts}
+ 		)
+ 
+ 
++# The Carton values a posting (or a pin) depends on; see lock_carton.
++CARTON_STATE = ("modified", "status", "stock_status", "stock_entry", "stock_attempts", "work_order")
++
++
++class StaleCarton(frappe.RetryBackgroundJobError):
++	"""This transaction's snapshot of a Carton is older than the row: run again from scratch.
++
++	As StaleWorkOrder: args[0] is 1020, so frappe.db.is_deadlocked recognises it, and the job runner
++	rolls back and re-runs the job in a new transaction."""
++
++	def __init__(self, code: str):
++		super().__init__(1020, _("Carton {0} changed while it was being posted; post it again").format(code))
++
++	def __str__(self):
++		return str(self.args[1])
++
++
++def carton_snapshot(code: str):
++	"""The Carton as this transaction's snapshot shows it (a plain, consistent read)."""
++	return frappe.get_doc("Carton", code)
++
++
++def lock_carton(code: str):
++	"""Lock the Carton row; (the locked state, the Carton document), or (None, None) when missing.
++
++	As with lock_work_order, the lock alone is not enough at REPEATABLE READ: a plain read before it
++	(the settings, a web request's own reads) fixes the snapshot, and the document then comes from
++	that snapshot. A void, a pin or a recorded failure committed in between would be lost (a voided
++	carton posted and saved back as Closed). So the locked row is compared with the document, and
++	a difference raises StaleCarton: the job runs again in a fresh transaction."""
++	state = frappe.db.get_value("Carton", code, CARTON_STATE, as_dict=True, for_update=True)
++	if not state:
++		return None, None
++	carton = carton_snapshot(code)
++	if any(cstr(state.get(field)) != cstr(carton.get(field)) for field in CARTON_STATE):
++		raise StaleCarton(code)
++	return state, carton
++
++
+ def is_retryable(error) -> bool:
+ 	"""A deadlock, a lock wait timeout or a stale Work Order: run the whole transaction again.
+ 
+ 	Frappe raises QueryDeadlockError / QueryTimeoutError for these (wrapping the driver error, so
+ 	frappe.db.is_deadlocked does not recognise them)."""
+ 	return (
+ 		isinstance(
+ 			error, (frappe.RetryBackgroundJobError, frappe.QueryDeadlockError, frappe.QueryTimeoutError)
+ 		)
+ 		or frappe.db.is_deadlocked(error)
+@@ -451,20 +487,23 @@ class StaleWorkOrder(frappe.RetryBackgroundJobError):
+ 	args[0] is 1020 (ER_CHECKREAD, what MariaDB raises itself for this with snapshot isolation),
+ 	so frappe.db.is_deadlocked also recognises it; as a RetryBackgroundJobError the job runner
+ 	rolls back and re-runs the job in a new transaction."""
+ 
+ 	def __init__(self, work_order: str):
+ 		super().__init__(
+ 			1020,
+ 			_("Work Order {0} changed while this carton was being posted; post it again").format(work_order),
+ 		)
+ 
++	def __str__(self):
++		return str(self.args[1])
++
+ 
+ def pick_work_order(carton, need=None, company=None) -> str | None:
+ 	"""The Work Order a carton completes; None when no Work Order is open at all.
+ 
+ 	Its pinned Work Order while that has room for the carton, else the oldest (by creation)
+ 	submitted Work Order for the item in the carton's company, Not Started or In Process and not
+ 	tracking semi-finished goods, that has room for `need` (the carton in stock UOM).
+ 	Room, in stock UOM, with p the Manufacturing Settings over-production allowance and draft(W) the
+ 	finished quantity of W's draft Manufacture entries, follows ERPNext's two checks:
+ 	produced + draft(W) < qty (check_duplicate_entry_for_work_order) and
+@@ -784,110 +823,128 @@ def save_carton(carton, values: dict):
+ def record(code: str, values: dict) -> str:
+ 	"""Store stock values on a carton (version tracked); the stock status stored.
+ 
+ 	A carton that no longer passes its own checks still gets the values, written directly, so a
+ 	carton is never left claiming a state its Stock Entry does not have."""
+ 	frappe.db.savepoint(f"{SAVEPOINT}_record")
+ 	try:
+ 		save_carton(frappe.get_doc("Carton", code), values)
+ 	except Exception as error:
+ 		if is_retryable(error):
+-			raise
++			raise retry_error(error) from error
+ 		frappe.db.rollback(save_point=f"{SAVEPOINT}_record")
+ 		frappe.db.set_value("Carton", code, values)
+ 	return values.get("stock_status") or frappe.db.get_value("Carton", code, "stock_status")
+ 
+ 
+ def error_text(error) -> str:
+ 	text = " ".join(strip_html_tags(str(error) or type(error).__name__).split())
+ 	return text if len(text) <= ERROR_LENGTH else text[: ERROR_LENGTH - 3] + "..."
+ 
+ 
+ @frappe.whitelist(methods=["POST"])
+ def repost_carton(code: str) -> str:
+ 	"""Post a Failed, Held or Cancelled carton again now (Pack Station Manager)."""
+ 	frappe.only_for(("Pack Station Manager", "System Manager"))
+ 	if not posting_enabled():
+ 		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
+-	state = frappe.db.get_value(
+-		"Carton", code, ["stock_status", "stock_entry"], as_dict=True, for_update=True
+-	)
++	with explain_retry(RETRY_MESSAGES["post"]):
++		return repost(code)
++
++
++def repost(code: str) -> str:
++	state, carton = lock_carton(code)
+ 	if not state:
+ 		raise frappe.DoesNotExistError(_("Carton {0} not found").format(code))
+ 	if state.stock_status not in REPOSTABLE or state.stock_entry:
+ 		frappe.throw(
+ 			_("Only a Failed, Held or Cancelled carton can be reposted; carton {0} is {1}").format(
+ 				code, state.stock_status
+ 			)
+ 		)
+ 	record(code, {"stock_status": PENDING, "stock_attempts": 0})
+-	frappe.get_doc("Carton", code).add_comment(
+-		"Info", _("Reposted by {0} (was {1})").format(frappe.session.user, state.stock_status)
+-	)
++	carton.add_comment("Info", _("Reposted by {0} (was {1})").format(frappe.session.user, state.stock_status))
+ 	return post_carton(code)
+ 
+ 
++# What a web action says when it meets a retryable error: the changed row, else a lock conflict.
++RETRY_MESSAGES = {
++	"post": {
++		StaleWorkOrder: "The Work Order changed while posting - post it again",
++		StaleCarton: "The carton changed while posting - post it again",
++		None: "Another posting was busy with this carton or its Work Order - post it again",
++	},
++	"pin": {
++		StaleWorkOrder: "The Work Order changed while pinning - pin it again",
++		StaleCarton: "The carton changed while pinning - pin it again",
++		None: "Another posting was busy with this carton or its Work Order - pin it again",
++	},
++}
++
++
++@contextmanager
++def explain_retry(messages: dict):
++	"""A web action (Repost, pin) that meets a retryable error says so plainly instead of failing
++	with a server error. The request is rolled back as a whole, so doing it again is safe."""
++	try:
++		yield
++	except Exception as error:
++		if not is_retryable(error):
++			raise
++		for cause in (error, error.__cause__):
++			for kind in (StaleWorkOrder, StaleCarton):
++				if isinstance(cause, kind):
++					frappe.throw(_(messages[kind]))
++		frappe.throw(_(messages[None]))
++
++
+ @frappe.whitelist(methods=["POST"])
+ def pin_work_order(carton: str, work_order: str) -> str:
+ 	"""Pin the Work Order a carton completes (Pack Station Manager); the carton's stock status.
+ 
+ 	Only before the carton has a Stock Entry (Pending, Held, Failed or Cancelled), and only an
+ 	open submitted Work Order for the carton's item and company with room for the carton (see
+ 	pick_work_order; a pin that has lost its room by posting time falls back to the picker). A Held carton goes back to
+ 	Pending and is queued; a Failed or Cancelled one uses the pin on its next retry or Repost."""
+ 	frappe.only_for("Pack Station Manager")
+-	code = carton
+-	state = frappe.db.get_value(
+-		"Carton",
+-		code,
+-		[
+-			"name",
+-			"status",
+-			"station",
+-			"item",
+-			"company",
+-			"pack_count",
+-			"qty",
+-			"stock_status",
+-			"stock_entry",
+-		],
+-		as_dict=True,
+-		for_update=True,
+-	)
+-	if not state:
++	with explain_retry(RETRY_MESSAGES["pin"]):
++		return pin(carton, work_order)
++
++
++def pin(code: str, work_order: str) -> str:
++	_locked, carton = lock_carton(code)
++	if not carton:
+ 		raise frappe.DoesNotExistError(_("Carton {0} not found").format(code))
+-	if state.stock_status not in PINNABLE or state.stock_entry:
++	if carton.stock_status not in PINNABLE or carton.stock_entry:
+ 		frappe.throw(
+ 			_(
+ 				"A Work Order can be pinned only on a Pending, Held, Failed or Cancelled carton; carton {0} is {1}"
+-			).format(code, state.stock_status)
++			).format(code, carton.stock_status)
+ 		)
+-	if state.status != "Closed":
+-		frappe.throw(_("Carton {0} is {1}: it will not be posted").format(code, state.status))
+-	problem = work_order_problem(work_order, state.item, carton_company(state), carton_need(state))
++	if carton.status != "Closed":
++		frappe.throw(_("Carton {0} is {1}: it will not be posted").format(code, carton.status))
++	problem = work_order_problem(work_order, carton.item, carton_company(carton), carton_need(carton))
+ 	if problem:
+ 		frappe.throw(problem)
++	was = carton.stock_status
+ 	values = {"work_order": work_order}
+-	requeue = state.stock_status == HELD and posting_enabled()
++	requeue = was == HELD and posting_enabled()
+ 	if requeue:
+ 		values.update(stock_status=PENDING, stock_attempts=0, stock_error=None)
+-	doc = frappe.get_doc("Carton", code)
+-	save_carton(doc, values)
+-	doc.add_comment(
++	save_carton(carton, values)
++	carton.add_comment(
+ 		"Info",
+-		_("Work Order {0} pinned by {1} (carton was {2})").format(
+-			work_order, frappe.session.user, state.stock_status
+-		),
++		_("Work Order {0} pinned by {1} (carton was {2})").format(work_order, frappe.session.user, was),
+ 	)
+ 	if requeue:
+ 		after_commit(partial(start_job, code))
+-	return doc.stock_status
++	return carton.stock_status
+ 
+ 
+ # -- Stock Entry events (hooks.doc_events) ---------------------------------------------------
+ 
+ 
+ def linked_carton(entry: str) -> str | None:
+ 	return frappe.db.get_value("Carton", {"stock_entry": entry}, "name")
+ 
+ 
+ def on_stock_entry_validate(doc, method=None):
+@@ -969,10 +1026,151 @@ def on_stock_entry_trash(doc, method=None):
+ 	if code:
+ 		record(
+ 			code,
+ 			{
+ 				"stock_status": PENDING if posting_enabled() else FAILED,
+ 				"stock_entry": None,
+ 				"stock_posted_at": None,
+ 				"stock_error": f"Stock Entry {doc.name} was deleted by {frappe.session.user} on {now_datetime()}",
+ 			},
+ 		)
++
++
++# -- making items stock items (Pack Station Manager actions) ---------------------------------
++
++SERIAL_SETTING = "enable_serial_and_batch_no_for_item"
++SERIAL_SETTING_LABEL = "Activate Serial / Batch No for Item"
++
++
++@frappe.whitelist(methods=["POST"])
++def enable_stock_tracking(item: str) -> dict:
++	"""Make an item a stock item, with serial numbers (the carton codes) when it posts by Carton.
++
++	Refused, naming the first blocking document, when ERPNext reports submitted documents or stock
++	transactions that the change would contradict: such an item needs a new item code (or a
++	clean-up in ERPNext first). Serial numbers are added only when every station packing the item
++	(or the site default, when none does) posts it by Carton and Stock Settings has "Activate
++	Serial / Batch No for Item" on; otherwise the item becomes a stock item only and the reply says
++	why. Changes go through the Item document (ERPNext's own validation, version history); an item
++	already tracked is left untouched."""
++	frappe.only_for("Pack Station Manager")
++	doc = frappe.get_doc("Item", item, for_update=True)
++	no_serial = serial_blocker(doc.name)
++	wanted = {"is_stock_item": 1} if no_serial else {"is_stock_item": 1, "has_serial_no": 1}
++	changed = [field for field, value in wanted.items() if cint(doc.get(field)) != value]
++	if changed:
++		blocking = item_history(doc, changed)
++		if blocking:
++			frappe.throw(
++				_(
++					"Item {0} has submitted {1} history; use a new item code or clean up first ({2} {3})"
++				).format(doc.name, _(blocking.doctype), _(blocking.doctype), blocking.docname),
++				title=_("Item has history"),
++			)
++		doc.update(wanted)
++		doc.flags.ignore_permissions = True
++		doc.save()
++		doc.add_comment(
++			"Info",
++			_("Pack Station stock tracking enabled by {0}: {1}").format(
++				frappe.session.user, ", ".join(_(doc.meta.get_label(field)) for field in changed)
++			),
++		)
++	if not changed:
++		message = _("Item {0} already tracks stock{1}; nothing changed").format(
++			doc.name, _(" with serial numbers") if cint(doc.has_serial_no) else ""
++		)
++	elif cint(doc.has_serial_no):
++		message = _(
++			"Item {0} is now a stock item with serial numbers: each carton code becomes its Serial No"
++		).format(doc.name)
++	else:
++		message = _("Item {0} is now a stock item").format(doc.name)
++	if no_serial and not cint(doc.has_serial_no):
++		message += ". " + no_serial
++	return {
++		"item": doc.name,
++		"is_stock_item": cint(doc.is_stock_item),
++		"has_serial_no": cint(doc.has_serial_no),
++		"changed": changed,
++		"message": message,
++	}
++
++
++def serial_blocker(item_code: str) -> str | None:
++	"""Why the item must not get serial numbers, or None."""
++	if not cint(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING, cache=False)):
++		return _(
++			"No serial numbers: turn on '{0}' in Stock Settings first (Pack Station Settings > "
++			"Activate serial numbers), then enable stock tracking again"
++		).format(SERIAL_SETTING_LABEL)
++	settings = get_settings()
++	for station, basis in item_bases(item_code, settings):
++		if basis != CARTON:
++			return _("No serial numbers: they need the Carton basis, and {0} posts this item by {1}").format(
++				_("station {0}").format(station) if station else _("the site default"), basis
++			)
++	return None
++
++
++def item_bases(item_code: str, settings) -> list:
++	"""(station, effective basis) for every station listing the item, enabled or not (a disabled
++	row may be enabled again); [(None, site default)] when none does."""
++	bases = [
++		(station.name, effective_basis(default_item_row(station), settings))
++		for station in frappe.get_all(
++			"Pack Station", filters={"item": item_code}, fields=["name", "item", *DEFAULT_ITEM_OVERRIDES]
++		)
++	]
++	bases += [
++		(row.parent, effective_basis(row, settings))
++		for row in frappe.get_all(
++			"Pack Station Item",
++			filters={"item": item_code, "parenttype": "Pack Station"},
++			fields=["parent", "stock_basis"],
++		)
++	]
++	return bases or [(None, effective_basis(None, settings))]
++
++
++def item_history(doc, changed: list):
++	"""The first submitted document or stock transaction that blocks changing these Item fields
++	(frappe._dict(doctype, docname)), or None: ERPNext's own list (Item.cant_change), then any
++	stock ledger entry."""
++	report = getattr(doc, "_get_linked_submitted_documents", None)
++	linked = report(changed) if report else None
++	if linked:
++		return frappe._dict(linked)
++	ledger = frappe.db.get_value(
++		"Stock Ledger Entry",
++		{"item_code": doc.name, "is_cancelled": 0},
++		["voucher_type as doctype", "voucher_no as docname"],
++		as_dict=True,
++	)
++	return ledger or None
++
++
++@frappe.whitelist(methods=["POST"])
++def activate_serial_batch_setting(confirm: int = 0) -> dict:
++	"""Switch on Stock Settings "Activate Serial / Batch No for Item", which serial numbers need
++	(Pack Station Manager, with confirm=1). Once items have serial numbers ERPNext does not let it
++	be switched off again. Who switched it on, and when, is recorded on Pack Station Settings."""
++	frappe.only_for("Pack Station Manager")
++	if not cint(confirm):
++		frappe.throw(
++			_(
++				"Please confirm: switching on '{0}' in Stock Settings cannot be undone once items have serial numbers"
++			).format(SERIAL_SETTING_LABEL)
++		)
++	stock = frappe.get_doc("Stock Settings", "Stock Settings", for_update=True)
++	if cint(stock.get(SERIAL_SETTING)):
++		return {"changed": False, "message": _("'{0}' is already on").format(SERIAL_SETTING_LABEL)}
++	stock.set(SERIAL_SETTING, 1)
++	stock.flags.ignore_permissions = True
++	stock.save()
++	frappe.get_doc("Pack Station Settings").add_comment(
++		"Info",
++		_("'{0}' switched on in Stock Settings by {1} on {2}").format(
++			SERIAL_SETTING_LABEL, frappe.session.user, now_datetime()
++		),
++	)
++	return {"changed": True, "message": _("'{0}' is now on").format(SERIAL_SETTING_LABEL)}
+diff --git a/ob_packstation/tests/test_enable_tracking.py b/ob_packstation/tests/test_enable_tracking.py
+new file mode 100644
+index 0000000..08f3bd7
+--- /dev/null
++++ b/ob_packstation/tests/test_enable_tracking.py
+@@ -0,0 +1,245 @@
++import frappe
++from frappe.tests import IntegrationTestCase
++from frappe.utils import add_days, nowdate
++
++from ob_packstation.stock_posting import activate_serial_batch_setting, enable_stock_tracking
++from ob_packstation.tests.test_stock_posting import PostingFixtures
++
++SERIAL_SETTING = "enable_serial_and_batch_no_for_item"
++SWITCH_COMMENT = {"reference_doctype": "Pack Station Settings", "comment_type": "Info"}
++
++
++class TestEnableStockTracking(PostingFixtures, IntegrationTestCase):
++	"""Making an item a stock item (with carton serial numbers) from Pack Station, and the one-time
++	Stock Settings switch serial numbers need. All inside the test transaction, rolled back."""
++
++	# -- fixtures ---------------------------------------------------------------
++
++	def make_plain_item(self, code, conversions=()):
++		"""A non-stock item, as SPPI's items are before they are tracked."""
++		item = frappe.get_doc(
++			{
++				"doctype": "Item",
++				"item_code": code,
++				"item_name": code,
++				"item_group": frappe.db.get_value("Item Group", {"is_group": 0}, "name"),
++				"stock_uom": "Nos",
++				"is_stock_item": 0,
++				"uoms": [{"uom": uom, "conversion_factor": factor} for uom, factor in conversions],
++			}
++		)
++		if item.meta.has_field("gst_hsn_code"):
++			item.gst_hsn_code = frappe.db.get_value("GST HSN Code", {}, "name")
++		return item.insert().name
++
++	def tracking(self, item):
++		return frappe.db.get_value("Item", item, ["is_stock_item", "has_serial_no"])
++
++	def set_serial_setting(self, value):
++		frappe.db.set_single_value("Stock Settings", SERIAL_SETTING, value)
++		frappe.clear_document_cache("Stock Settings", "Stock Settings")
++
++	def as_manager(self):
++		manager = self.make_user("psp-manager@example.com")
++		frappe.get_doc("User", manager).add_roles("Pack Station Manager")
++		return manager
++
++	def as_reader(self):
++		reader = self.make_user("psp-reader@example.com")
++		frappe.get_doc("User", reader).add_roles("Pack Station User")
++		return reader
++
++	def submit_sales_order(self, item):
++		customer = frappe.get_doc(
++			{"doctype": "Customer", "customer_name": "PSP Customer", "customer_type": "Company"}
++		).insert()
++		order = frappe.get_doc(
++			{
++				"doctype": "Sales Order",
++				"customer": customer.name,
++				"company": self.company,
++				"transaction_date": nowdate(),
++				"delivery_date": add_days(nowdate(), 7),
++				"items": [{"item_code": item, "qty": 1, "rate": 10}],
++			}
++		)
++		order.insert()
++		order.submit()
++		return order.name
++
++	def receive_stock(self, item, qty=1, rate=5):
++		entry = frappe.new_doc("Stock Entry")
++		entry.purpose = "Material Receipt"
++		entry.company = self.company
++		entry.append(
++			"items",
++			{"item_code": item, "t_warehouse": self.default_warehouse, "qty": qty, "basic_rate": rate},
++		)
++		entry.set_stock_entry_type()
++		entry.insert()
++		entry.submit()
++		return entry.name
++
++	# -- enable_stock_tracking ----------------------------------------------------------
++
++	def test_a_fresh_item_becomes_a_stock_item_with_carton_serials(self):
++		item = self.make_plain_item("PSP-FRESH")
++		self.add_row(item)
++		result = enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (1, 1))
++		self.assertEqual(result["is_stock_item"], 1)
++		self.assertEqual(result["has_serial_no"], 1)
++		self.assertEqual(sorted(result["changed"]), ["has_serial_no", "is_stock_item"])
++		self.assertIn(item, result["message"])
++		# Who did it is on the item (Frappe skips Version records while testing).
++		self.assertTrue(
++			frappe.db.exists(
++				"Comment",
++				{
++					"reference_doctype": "Item",
++					"reference_name": item,
++					"content": ["like", "%stock tracking%"],
++				},
++			)
++		)
++
++	def test_an_item_on_no_station_follows_the_site_default_basis(self):
++		item = self.make_plain_item("PSP-NOWHERE")
++		enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (1, 1))  # site default basis: Carton
++
++	def test_without_the_stock_settings_switch_only_stock_tracking_is_enabled(self):
++		self.set_serial_setting(0)
++		item = self.make_plain_item("PSP-NOSWITCH")
++		self.add_row(item)
++		result = enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (1, 0))
++		self.assertEqual(result["changed"], ["is_stock_item"])
++		self.assertIn("Activate Serial / Batch No for Item", result["message"])
++
++	def test_an_item_posted_by_pack_gets_no_serial_numbers(self):
++		item = self.make_plain_item("PSP-BYPACK", conversions=[("Pack", 24)])
++		self.add_row(item, stock_basis="Pack")
++		result = enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (1, 0))
++		self.assertIn("Carton basis", result["message"])
++		self.assertIn("Pack", result["message"])
++
++	def test_an_item_with_a_submitted_sales_order_is_refused(self):
++		item = self.make_plain_item("PSP-SOLD")
++		self.add_row(item)
++		self.submit_sales_order(item)
++		with self.assertRaisesRegex(
++			frappe.ValidationError,
++			f"Item {item} has submitted Sales Order history; use a new item code or clean up first",
++		):
++			enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (0, 0))
++
++	def test_a_stock_item_with_stock_transactions_is_refused_serial_numbers(self):
++		item = self.make_item("PSP-HISTORY", rate=5)
++		self.add_row(item)
++		self.receive_stock(item)
++		with self.assertRaisesRegex(
++			frappe.ValidationError,
++			f"Item {item} has submitted Stock Entry history; use a new item code or clean up first",
++		):
++			enable_stock_tracking(item)
++		self.assertEqual(self.tracking(item), (1, 0))
++
++	def test_an_item_already_tracked_is_left_alone(self):
++		item = self.make_plain_item("PSP-TWICE")
++		self.add_row(item)
++		enable_stock_tracking(item)
++		modified = frappe.db.get_value("Item", item, "modified")
++		# Its history no longer matters: there is nothing left to change.
++		self.receive_stock_serial(item)
++		result = enable_stock_tracking(item)
++		self.assertEqual(result["changed"], [])
++		self.assertEqual(self.tracking(item), (1, 1))
++		self.assertEqual(frappe.db.get_value("Item", item, "modified"), modified)
++		self.assertIn("nothing changed", result["message"])
++
++	def receive_stock_serial(self, item):
++		entry = frappe.new_doc("Stock Entry")
++		entry.purpose = "Material Receipt"
++		entry.company = self.company
++		entry.append(
++			"items",
++			{
++				"item_code": item,
++				"t_warehouse": self.default_warehouse,
++				"qty": 1,
++				"basic_rate": 5,
++				"serial_no": "PSP-TWICE-0001",
++				"use_serial_batch_fields": 1,
++			},
++		)
++		entry.set_stock_entry_type()
++		entry.insert()
++		entry.submit()
++
++	def test_a_missing_item_is_not_found(self):
++		with self.assertRaises(frappe.DoesNotExistError):
++			enable_stock_tracking("PSP-NO-SUCH-ITEM")
++
++	def test_only_a_pack_station_manager_enables_tracking(self):
++		item = self.make_plain_item("PSP-ROLES")
++		self.add_row(item)
++		frappe.set_user(self.as_reader())
++		with self.assertRaises(frappe.PermissionError):
++			enable_stock_tracking(item)
++		frappe.set_user("Administrator")
++		self.assertEqual(self.tracking(item), (0, 0))
++		manager = self.as_manager()
++		frappe.set_user(manager)
++		self.assertFalse(frappe.has_permission("Item", "write", item))
++		enable_stock_tracking(item)
++		frappe.set_user("Administrator")
++		self.assertEqual(self.tracking(item), (1, 1))
++
++	# -- activate_serial_batch_setting -------------------------------------------------------
++
++	def test_the_stock_settings_switch_needs_a_confirmation(self):
++		self.set_serial_setting(0)
++		for confirm in (None, 0, "0"):
++			with self.assertRaisesRegex(frappe.ValidationError, "confirm"):
++				activate_serial_batch_setting(
++					confirm
++				) if confirm is not None else activate_serial_batch_setting()
++		self.assertEqual(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING), 0)
++
++	def test_the_stock_settings_switch_is_turned_on_once_and_recorded(self):
++		self.set_serial_setting(0)
++		manager = self.as_manager()
++		frappe.set_user(manager)
++		result = activate_serial_batch_setting(1)
++		frappe.set_user("Administrator")
++		self.assertTrue(result["changed"])
++		self.assertEqual(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING), 1)
++		comments = frappe.get_all(
++			"Comment",
++			filters={**SWITCH_COMMENT, "content": ["like", f"%{manager}%"]},
++			pluck="content",
++		)
++		self.assertEqual(len(comments), 1)
++		self.assertIn(manager, comments[0])
++		self.assertIn("Activate Serial / Batch No for Item", comments[0])
++		again = activate_serial_batch_setting(1)
++		self.assertFalse(again["changed"])
++		self.assertEqual(
++			frappe.db.count("Comment", {**SWITCH_COMMENT, "content": ["like", f"%{manager}%"]}),
++			1,
++		)
++
++	def test_only_a_pack_station_manager_turns_the_switch_on(self):
++		self.set_serial_setting(0)
++		frappe.set_user(self.as_reader())
++		with self.assertRaises(frappe.PermissionError):
++			activate_serial_batch_setting(1)
++		frappe.set_user("Administrator")
++		self.assertEqual(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING), 0)
++
++	def test_both_actions_are_post_only(self):
++		for method in (enable_stock_tracking, activate_serial_batch_setting):
++			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[method], ["POST"])
+diff --git a/ob_packstation/tests/test_stock_posting.py b/ob_packstation/tests/test_stock_posting.py
+index 59c55b9..8ab1fce 100644
+--- a/ob_packstation/tests/test_stock_posting.py
++++ b/ob_packstation/tests/test_stock_posting.py
+@@ -1,26 +1,29 @@
+ from unittest.mock import patch
+ 
+ import frappe
+ from frappe.tests import IntegrationTestCase
+ from frappe.utils import add_to_date, now_datetime
+ 
+-from ob_packstation import hooks
++from ob_packstation import hooks, stock_posting
+ from ob_packstation.api import receive_carton
+ from ob_packstation.stock_posting import (
++	StaleCarton,
++	StaleWorkOrder,
+ 	enqueue_posting,
+ 	on_stock_entry_after_insert,
+ 	on_stock_entry_cancel,
+ 	on_stock_entry_submit,
+ 	on_stock_entry_trash,
+ 	on_stock_entry_validate,
+ 	post_carton,
++	record,
+ 	repost_carton,
+ 	stock_quantity,
+ 	sweep_pending,
+ )
+ 
+ RECEIVE = "Receive Finished Goods"
+ ZERO_RATE_MESSAGE = "Item has no valuation rate"
+ JOB = "ob_packstation.stock_posting.post_carton"
+ 
+ 
+@@ -636,20 +639,100 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
+ 		self.enable()
+ 		reply, _calls = self.receive(self.payload(), run_job=False)
+ 		code = reply["carton_code"]
+ 		frappe.db.set_value("Carton", code, "status", "Voided")
+ 		self.assertEqual(post_carton(code), "Not Applicable")
+ 		carton = self.carton(code)
+ 		self.assertFalse(carton.stock_entry)
+ 		self.assertIn("voided", carton.stock_error.lower())
+ 		self.assertEqual(self.entries(code), [])
+ 
++	# -- a carton changed after the job's snapshot -----------------------------------------
++
++	def test_a_carton_voided_after_the_jobs_snapshot_is_not_posted_nor_flipped_back(self):
++		# REPEATABLE READ: the job's plain read of the carton can predate a manager's void that
++		# committed before the job took the row lock. It must not post that view, nor save it.
++		self.enable()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		before = self.carton(code)  # what the job's snapshot shows
++		frappe.db.set_value("Carton", code, "status", "Voided")  # what the lock shows
++		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
++			with self.assertRaises(StaleCarton) as raised:
++				post_carton(code)
++		self.assertIsInstance(raised.exception, frappe.RetryBackgroundJobError)
++		self.assertIn(code, str(raised.exception))
++		carton = self.carton(code)
++		self.assertEqual((carton.status, carton.stock_status), ("Voided", "Pending"))
++		self.assertEqual(self.entries(code), [])
++		# The retry runs in a fresh transaction and sees the void.
++		self.assertEqual(post_carton(code), "Not Applicable")
++		self.assertEqual(self.carton(code).status, "Voided")
++		self.assertEqual(self.entries(code), [])
++
++	def test_a_carton_unchanged_since_the_snapshot_posts(self):
++		self.enable()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		before = self.carton(code)
++		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
++			self.assertEqual(post_carton(code), "Posted")
++
++	def test_a_deadlock_while_recording_is_handed_to_the_job_runner(self):
++		self.enable()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		frappe.db.set_value("Carton", code, "status", "Voided")
++		for error in (frappe.QueryDeadlockError("1213"), frappe.QueryTimeoutError("1205")):
++			with patch("ob_packstation.stock_posting.save_carton", side_effect=error):
++				with self.assertRaises(frappe.RetryBackgroundJobError):
++					post_carton(code)
++				with self.assertRaises(frappe.RetryBackgroundJobError):
++					record(code, {"stock_error": "x"})
++			self.assertEqual(self.carton(code).stock_status, "Pending")
++
++	def test_a_web_repost_explains_a_retry_instead_of_failing(self):
++		self.enable()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		cases = (
++			(StaleWorkOrder("MFG-WO-PSP"), "The Work Order changed while posting - post it again"),
++			(frappe.QueryDeadlockError("1213"), "busy with this carton or its Work Order - post it again"),
++			(frappe.QueryTimeoutError("1205"), "busy with this carton or its Work Order - post it again"),
++		)
++		for error, message in cases:
++			frappe.db.set_value("Carton", code, "stock_status", "Failed")
++			with patch("ob_packstation.stock_posting.make_entry", side_effect=error):
++				with self.assertRaisesRegex(frappe.ValidationError, message):
++					repost_carton(code)
++
++	def test_a_web_repost_explains_a_carton_that_changed(self):
++		self.enable()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		frappe.db.set_value("Carton", code, "stock_status", "Failed")
++		before = self.carton(code)
++		frappe.db.set_value("Carton", code, "review_note", "changed")
++		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
++			with self.assertRaisesRegex(
++				frappe.ValidationError, "The carton changed while posting - post it again"
++			):
++				repost_carton(code)
++
++	def test_a_stale_work_order_reads_as_a_sentence(self):
++		error = StaleWorkOrder("MFG-WO-PSP")
++		self.assertEqual(
++			str(error), "Work Order MFG-WO-PSP changed while this carton was being posted; post it again"
++		)
++		self.assertEqual(error.args[0], 1020)
++		self.assertTrue(frappe.db.is_deadlocked(error))
++
+ 	# -- receive_carton -------------------------------------------------------------
+ 
+ 	def test_receive_reply_is_unchanged_and_the_job_runs_after_commit(self):
+ 		reply_off, calls = self.receive(self.payload(code="PSP1-OFF"))
+ 		self.assertEqual(calls, [])
+ 		self.assertEqual(self.carton("PSP1-OFF").stock_status, "Not Applicable")
+ 		self.enable()
+ 		# receive() checks that nothing is queued until the after-commit callbacks run.
+ 		reply_on, calls = self.receive(self.payload(code="PSP1-ON"), run_job=False)
+ 		self.assertEqual(set(reply_on), set(reply_off))
+@@ -678,10 +761,65 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
+ 			frappe.set_user("Administrator")
+ 		self.assertEqual(reply, {"carton_code": "PSP1-BROKEN", "created": True, "label_status": "Pending"})
+ 		self.assertTrue(frappe.db.exists("Carton", "PSP1-BROKEN"))
+ 
+ 	def test_enqueue_posting_with_posting_off_changes_nothing(self):
+ 		reply, _calls = self.receive(self.payload())
+ 		with patch("frappe.enqueue") as enqueue:
+ 			enqueue_posting(reply["carton_code"])
+ 		enqueue.assert_not_called()
+ 		self.assertEqual(self.carton(reply["carton_code"]).stock_status, "Not Applicable")
++
++
++class TestCartonSnapshot(IntegrationTestCase):
++	"""lock_carton against a real second connection: a Carton row committed by another connection
++	after this transaction's snapshot is not trusted. Uses a throwaway raw row that only this test
++	commits and deletes (stock status Not Applicable, so no sweeper touches it)."""
++
++	NAME = "PSP-CARTON-SNAPSHOT-TEST"
++
++	def connect(self):
++		from frappe.database import get_db
++
++		conf = frappe.conf
++		other = get_db(
++			socket=conf.db_socket,
++			host=conf.db_host,
++			port=conf.db_port,
++			user=conf.db_user or conf.db_name,
++			password=conf.db_password,
++			cur_db_name=conf.db_name,
++		)
++		other.connect()
++		return other
++
++	def test_a_carton_changed_by_another_connection_is_detected(self):
++		other = self.connect()
++		self.addCleanup(other.close)
++
++		def drop():
++			frappe.db.rollback()  # releases this connection's row lock first
++			other.sql("delete from `tabCarton` where name = %s", self.NAME)
++			other.commit()
++
++		self.addCleanup(drop)
++		other.sql(
++			"insert into `tabCarton` (name, carton_code, status, stock_status, modified) "
++			"values (%s, %s, 'Closed', 'Not Applicable', '2026-01-01 00:00:00')",
++			(self.NAME, self.NAME),
++		)
++		other.commit()
++		frappe.db.rollback()  # a fresh transaction, then fix its snapshot
++		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
++		_state, carton = stock_posting.lock_carton(self.NAME)  # unchanged: no error
++		self.assertEqual(carton.status, "Closed")
++		frappe.db.rollback()
++		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
++		other.sql(
++			"update `tabCarton` set status = 'Voided', modified = '2026-01-01 00:00:01' where name = %s",
++			self.NAME,
++		)
++		other.commit()
++		# The snapshot still says Closed (REPEATABLE READ); the locked row says Voided.
++		self.assertEqual(frappe.db.get_value("Carton", self.NAME, "status"), "Closed")
++		with self.assertRaises(StaleCarton):
++			stock_posting.lock_carton(self.NAME)
+diff --git a/ob_packstation/tests/test_stock_posting_wo.py b/ob_packstation/tests/test_stock_posting_wo.py
+index 7c271d0..39a9ee0 100644
+--- a/ob_packstation/tests/test_stock_posting_wo.py
++++ b/ob_packstation/tests/test_stock_posting_wo.py
+@@ -640,20 +640,34 @@ class TestWorkOrderPosting(PostingFixtures, IntegrationTestCase):
+ 		self.assertEqual(pin_work_order(code, order), "Pending")
+ 		frappe.set_user("Administrator")
+ 		self.assertEqual(self.carton(code).work_order, order)
+ 		# Who pinned it is on the carton (Frappe skips Version records while testing).
+ 		comment = frappe.db.get_value(
+ 			"Comment", {"reference_doctype": "Carton", "reference_name": code}, "content"
+ 		)
+ 		self.assertIn(order, comment)
+ 		self.assertIn(manager, comment)
+ 
++	def test_a_pin_on_a_carton_that_changed_since_the_snapshot_asks_to_pin_again(self):
++		order = self.make_work_order(qty=5)
++		self.enable_mode_a()
++		reply, _calls = self.receive(self.payload(), run_job=False)
++		code = reply["carton_code"]
++		before = self.carton(code)
++		frappe.db.set_value("Carton", code, {"stock_status": "Failed", "stock_attempts": 1})
++		with patch("ob_packstation.stock_posting.carton_snapshot", return_value=before):
++			with self.assertRaisesRegex(
++				frappe.ValidationError, "The carton changed while pinning - pin it again"
++			):
++				pin_work_order(code, order)
++		self.assertFalse(self.carton(code).work_order)
++
+ 
+ class TestWorkOrderSnapshot(IntegrationTestCase):
+ 	"""lock_work_order against a real second connection: a Work Order row committed by another
+ 	connection after this transaction's snapshot is not trusted. Uses a throwaway raw row that
+ 	only this test commits and deletes."""
+ 
+ 	NAME = "PSP-SNAPSHOT-TEST"
+ 
+ 	def connect(self):
+ 		from frappe.database import get_db

@@ -1,0 +1,1044 @@
+# Review package: bf9e543..HEAD
+
+## Commits
+b96f00d feat: Pack Operator with hashed PIN and badge, station operator list
+
+## Files changed
+ README.md                                          |   8 +
+ ob_packstation/api.py                              | 110 +++++++-
+ ob_packstation/credentials.py                      |  55 ++++
+ .../pack_station/doctype/carton/carton.json        |  19 +-
+ .../pack_station/doctype/carton/carton.py          |   2 +
+ .../pack_station/doctype/pack_operator/__init__.py |   0
+ .../doctype/pack_operator/pack_operator.js         |  33 +++
+ .../doctype/pack_operator/pack_operator.json       | 179 +++++++++++++
+ .../doctype/pack_operator/pack_operator.py         |  35 +++
+ .../doctype/pack_operator_station/__init__.py      |   0
+ .../pack_operator_station.json                     |  29 ++
+ .../pack_operator_station/pack_operator_station.py |   5 +
+ ob_packstation/tests/test_operators.py             | 294 +++++++++++++++++++++
+ 13 files changed, 767 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/README.md b/README.md
+index a298c56..6d54afc 100644
+--- a/README.md
++++ b/README.md
+@@ -15,20 +15,28 @@ bench install-app ob_packstation
+ ### Station API user
+ 
+ Each pack station posts cartons as its own API user, linked on the Pack Station record (`api_user`, unique per station).
+ Create that user with no roles at all: the API only needs the session user to match an enabled Pack Station, and it writes with its own permission bypass, so it can read and change nothing else in ERPNext.
+ Never copy a System Manager token onto the station Raspberry Pis: 35 stations would then hold full admin access, and a lost SD card would hand out the whole site.
+ Revoke a lost station by disabling its Pack Station record or regenerating that user's API secret.
+ Set `erp_url` in the station config to an `https://` address everywhere except the closed LAN demo, because the token is sent on every request.
+ 
+ Cartons are the proof record: weights, counts, item and times are read-only, cannot be deleted by any role, and every desk change to a Pack Station or Carton is tracked in its version history.
+ 
++### Pack Operators
++
++A Pack Operator (Operator or Supervisor) logs in at a station by tapping their name and entering a 4 to 6 digit PIN, or by scanning their ID badge.
++Set the PIN and badge with **Set PIN** / **Set Badge** on the operator form (System Manager only, `set_pin` / `set_badge`, POST only); only salted PBKDF2-SHA256 hashes (200,000 iterations) are stored, never the PIN or the badge code, and the hashes are hidden fields no role can read in the desk.
++Untick **All Stations** to list the stations an operator may use. Operators cannot be deleted: untick **Enabled**; stations drop them at their next config pull.
++Stations fetch their operators with `get_station_operators` (station API user only), cache them and check PINs offline. Each Carton records who packed it (`operator`, logged in when it opened) and who closed it (`closed_by`); both are read-only. An operator id the ERP does not know is left out of the link and noted for review, never refused.
++A short PIN can be brute-forced from its hash by anyone holding a station's database: treat a lost station like a lost key and change the PINs of its operators.
++
+ ### Contributing
+ 
+ This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:
+ 
+ ```bash
+ cd apps/ob_packstation
+ pre-commit install
+ ```
+ 
+ Pre-commit is configured to use the following tools for checking and formatting your code:
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index f468f41..0f2360f 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -1,31 +1,36 @@
+ from zoneinfo import ZoneInfo
+ 
+ import frappe
+ from frappe import _
+ from frappe.exceptions import DuplicateEntryError
+ from frappe.utils import get_datetime, get_system_timezone, now_datetime
+ 
++from ob_packstation import credentials
++
+ LOOKUP_FIELDS = ["name", "item", "pack_count", "qty", "total_weight_grams", "closed_at", "is_partial", "status"]
+ CARTON_FIELDS = [
+ 	"carton_code",
+ 	"item",
+ 	"pack_count",
+ 	"items_per_pack",
+ 	"qty",
+ 	"total_weight_grams",
+ 	"target_weight_grams",
+ 	"tolerance_grams",
+ 	"is_partial",
+ 	"closed_at",
+ 	"reprint_count",
+ ]
++# Who packed (logged in when the carton opened) and who closed it; optional for older stations.
++OPERATOR_FIELDS = {"operator_id": "operator", "closed_by_id": "closed_by"}
++OPERATOR_KEYS = ["operator_id", "full_name", "role", "pin_salt", "pin_iterations", "pin_hash", "badge_hash"]
+ 
+ 
+ REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
+ # Without these a carton would publish a piece count that ignores the items in each pack.
+ QUANTITY_FIELDS = ["items_per_pack", "qty"]
+ 
+ 
+ def to_system_datetime(value, field):
+ 	"""Naive system-time datetime; timezone-aware input is converted, naive is taken as system time."""
+ 	if not value:
+@@ -54,20 +59,24 @@ def validate_payload(payload):
+ 	if missing:
+ 		frappe.throw(_("Carton payload is missing {0}").format(", ".join(missing)), frappe.ValidationError)
+ 	validate_numbers(payload)
+ 	packs = payload["packs"]
+ 	if not isinstance(packs, list) or not all(
+ 		isinstance(pack, dict) and is_number(pack.get("sequence")) and is_number(pack.get("weight_grams"))
+ 		for pack in packs
+ 	):
+ 		frappe.throw(_("Packs must be a list of objects with numeric sequence and weight_grams"), frappe.ValidationError)
+ 	validate_quantity(payload)
++	for field in OPERATOR_FIELDS:
++		value = payload.get(field)
++		if value is not None and not isinstance(value, str):
++			frappe.throw(_("{0} must be text").format(field), frappe.ValidationError)
+ 
+ 
+ def validate_numbers(payload):
+ 	"""Throw ValidationError when a count, weight or quantity is present but not numeric."""
+ 	for field in ("pack_count", "total_weight_grams", "qty"):
+ 		if field in payload and not is_number(payload[field]):
+ 			frappe.throw(_("{0} must be a number").format(field), frappe.ValidationError)
+ 	if "items_per_pack" in payload:
+ 		items = payload["items_per_pack"]
+ 		if not is_number(items) or items <= 0 or items != int(items):
+@@ -210,27 +219,30 @@ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None)
+ 			_("{0} items per pack; the station packs {1} items per pack").format(items, settings["items_per_pack"])
+ 		)
+ 	return "\n".join(notes)
+ 
+ 
+ def insert_carton(payload: dict, station: frappe._dict) -> bool:
+ 	"""Insert the carton; False when a concurrent post already created it.
+ 
+ 	An item not listed for the station is stored and flagged for review, never rejected."""
+ 	listed = next((row for row in station_items(station) if row["item"] == payload["item"]), None)
++	operators, unknown = carton_operators(payload)
++	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown]))
+ 	document = frappe.get_doc(
+ 		{
+ 			"doctype": "Carton",
+ 			"station": station.name,
+ 			"status": "Closed",
+ 			"item_differs_from_station": int(listed is None),
+-			"review_note": build_review_note(payload, station, listed),
++			"review_note": note,
++			**operators,
+ 			"received_at": now_datetime(),
+ 			"packs": [
+ 				{
+ 					"sequence": pack["sequence"],
+ 					"weight_grams": pack["weight_grams"],
+ 					"weighed_at": to_system_datetime(pack.get("weighed_at"), "weighed_at"),
+ 				}
+ 				for pack in payload["packs"]
+ 			],
+ 			**{field: payload.get(field) for field in CARTON_FIELDS},
+@@ -239,20 +251,116 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
+ 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
+ 		}
+ 	)
+ 	try:
+ 		document.insert(ignore_permissions=True)
+ 	except DuplicateEntryError:
+ 		return False
+ 	return True
+ 
+ 
++def carton_operators(payload: dict) -> tuple[dict, list[str]]:
++	"""Carton link values for the operators the station recorded, and notes for unknown ones.
++
++	A carton is proof of packing: an operator id the ERP does not know is never a reason to
++	refuse it; it stays out of the link and is noted for review."""
++	links, notes = {}, []
++	for key, field in OPERATOR_FIELDS.items():
++		operator = payload.get(key)
++		if not operator:
++			continue
++		if frappe.db.exists("Pack Operator", operator):
++			links[field] = operator
++		else:
++			notes.append(_("{0} {1} is not a Pack Operator").format(key, operator))
++	return links, notes
++
++
++@frappe.whitelist(methods=["POST"])
++def set_pin(operator, pin) -> dict:
++	"""Set an operator's PIN (4 to 6 digits); only its salted hash is stored. System Manager only."""
++	frappe.only_for("System Manager")
++	credentials.require_pin(pin)
++	name = require_operator(operator)
++	salt = credentials.new_salt()
++	frappe.db.set_value(
++		"Pack Operator",
++		name,
++		{
++			"pin_salt": salt,
++			"pin_iterations": credentials.ITERATIONS,
++			"pin_hash": credentials.pbkdf2(pin, salt),
++			"pin_set": 1,
++			"pin_changed_at": now_datetime(),
++		},
++	)
++	frappe.get_doc("Pack Operator", name).add_comment("Info", _("PIN changed"))
++	return {"operator": name, "pin_set": True}
++
++
++@frappe.whitelist(methods=["POST"])
++def set_badge(operator, badge_code) -> dict:
++	"""Set (or with an empty code remove) an operator's badge; only its hash is stored and each
++	badge belongs to one operator. System Manager only."""
++	frappe.only_for("System Manager")
++	name = require_operator(operator)
++	digest = None
++	if badge_code != "":
++		digest = credentials.badge_hash(credentials.require_badge(badge_code))
++		if frappe.db.exists("Pack Operator", {"badge_hash": digest, "name": ["!=", name]}):
++			frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
++	frappe.db.set_value(
++		"Pack Operator",
++		name,
++		{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
++	)
++	frappe.get_doc("Pack Operator", name).add_comment("Info", _("Badge changed") if digest else _("Badge removed"))
++	return {"operator": name, "badge_set": digest is not None}
++
++
++def require_operator(operator) -> str:
++	if not isinstance(operator, str) or not frappe.db.exists("Pack Operator", operator):
++		raise frappe.DoesNotExistError(_("Pack Operator {0} not found").format(operator))
++	return operator
++
++
++@frappe.whitelist()
++def get_station_operators() -> dict:
++	"""Enabled operators allowed at the calling station, with the hashes the station needs to
++	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out."""
++	station = get_calling_station()
++	allowed_here = set(
++		frappe.get_all(
++			"Pack Operator Station",
++			filters={"parenttype": "Pack Operator", "parentfield": "stations", "station": station.name},
++			pluck="parent",
++		)
++	)
++	rows = frappe.get_all(
++		"Pack Operator",
++		filters={"enabled": 1},
++		fields=["name", "all_stations", *OPERATOR_KEYS],
++		order_by="full_name asc",
++	)
++	operators = [
++		{key: row.get(key) or None for key in OPERATOR_KEYS}
++		for row in rows
++		if (row.all_stations or row.name in allowed_here) and (row.pin_hash or row.badge_hash)
++	]
++	touch_station(station)
++	return {
++		"operators": operators,
++		"badge_salt": credentials.badge_salt(),
++		"badge_iterations": credentials.ITERATIONS,
++	}
++
++
+ @frappe.whitelist(allow_guest=True)
+ def lookup_carton(code: str) -> dict:
+ 	"""Public, read-only carton summary without pack weights: carton_code, item_name, pack_count,
+ 	qty, total_weight_grams, closed_at, is_partial, status."""
+ 	row = frappe.db.get_value("Carton", code, LOOKUP_FIELDS, as_dict=True)
+ 	if not row:
+ 		return {}
+ 	return {
+ 		"carton_code": row.name,
+ 		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
+diff --git a/ob_packstation/credentials.py b/ob_packstation/credentials.py
+new file mode 100644
+index 0000000..ea7ef5c
+--- /dev/null
++++ b/ob_packstation/credentials.py
+@@ -0,0 +1,55 @@
++"""Salted slow hashes for operator PINs and badge codes.
++
++A station checks a PIN or a badge offline against these hashes, so both sides must use the same
++algorithm: PBKDF2-HMAC-SHA256 over the UTF-8 text, hex encoded. A PIN has its own random salt;
++a badge hash uses one salt per site, so a scanned badge needs a single hash to be looked up and
++badge codes can be kept unique.
++"""
++
++import hashlib
++import re
++import secrets
++
++import frappe
++from frappe import _
++
++ITERATIONS = 200_000
++SALT_BYTES = 16
++PIN_PATTERN = re.compile(r"[0-9]{4,6}", re.ASCII)
++BADGE_PATTERN = re.compile(r"[\x21-\x7e]{4,64}", re.ASCII)
++BADGE_SALT_KEY = "ob_packstation_badge_salt"
++
++
++def pbkdf2(secret: str, salt_hex: str, iterations: int = ITERATIONS) -> str:
++	return hashlib.pbkdf2_hmac("sha256", secret.encode(), bytes.fromhex(salt_hex), iterations).hex()
++
++
++def new_salt() -> str:
++	return secrets.token_hex(SALT_BYTES)
++
++
++def require_pin(pin) -> str:
++	"""The PIN as text, or ValidationError unless it is 4 to 6 digits."""
++	if not isinstance(pin, str) or not PIN_PATTERN.fullmatch(pin):
++		frappe.throw(_("A PIN is 4 to 6 digits"), frappe.ValidationError)
++	return pin
++
++
++def require_badge(code) -> str:
++	"""The badge code, or ValidationError unless it is 4 to 64 printable characters (no spaces)."""
++	if not isinstance(code, str) or not BADGE_PATTERN.fullmatch(code):
++		frappe.throw(_("A badge code is 4 to 64 printable characters without spaces"), frappe.ValidationError)
++	return code
++
++
++def badge_salt() -> str:
++	"""The site's badge salt, made once; changing it would invalidate every badge."""
++	salt = frappe.db.get_global(BADGE_SALT_KEY)
++	if not salt:
++		salt = new_salt()
++		frappe.db.set_global(BADGE_SALT_KEY, salt)
++	return salt
++
++
++def badge_hash(code: str) -> str:
++	return pbkdf2(code, badge_salt())
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.json b/ob_packstation/pack_station/doctype/carton/carton.json
+index 7ced5fb..cd692e5 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.json
++++ b/ob_packstation/pack_station/doctype/carton/carton.json
+@@ -1,25 +1,27 @@
+ {
+  "doctype": "DocType",
+  "name": "Carton",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-08 12:00:00.000000",
++ "modified": "2026-12-08 18:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "carton_code",
+   "station",
+   "item",
+   "status",
++  "operator",
++  "closed_by",
+   "pack_count",
+   "items_per_pack",
+   "qty",
+   "total_weight_grams",
+   "target_weight_grams",
+   "tolerance_grams",
+   "is_partial",
+   "item_differs_from_station",
+   "review_note",
+   "reprint_count",
+@@ -59,20 +61,35 @@
+    "read_only": 1
+   },
+   {
+    "fieldname": "status",
+    "fieldtype": "Select",
+    "label": "Status",
+    "options": "Closed\nVoided",
+    "default": "Closed",
+    "in_list_view": 1
+   },
++  {
++   "fieldname": "operator",
++   "fieldtype": "Link",
++   "label": "Packed By",
++   "options": "Pack Operator",
++   "read_only": 1,
++   "description": "Operator logged in when the carton opened"
++  },
++  {
++   "fieldname": "closed_by",
++   "fieldtype": "Link",
++   "label": "Closed By",
++   "options": "Pack Operator",
++   "read_only": 1
++  },
+   {
+    "fieldname": "pack_count",
+    "fieldtype": "Int",
+    "label": "Pack Count",
+    "read_only": 1
+   },
+   {
+    "fieldname": "items_per_pack",
+    "fieldtype": "Int",
+    "label": "Items per Pack",
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.py b/ob_packstation/pack_station/doctype/carton/carton.py
+index eff1741..99cb0b8 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.py
++++ b/ob_packstation/pack_station/doctype/carton/carton.py
+@@ -9,20 +9,22 @@ IMMUTABLE_FIELDS = [
+ 	"item",
+ 	"pack_count",
+ 	"items_per_pack",
+ 	"qty",
+ 	"total_weight_grams",
+ 	"target_weight_grams",
+ 	"tolerance_grams",
+ 	"is_partial",
+ 	"closed_at",
+ 	"received_at",
++	"operator",
++	"closed_by",
+ ]
+ IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
+ 
+ 
+ class Carton(Document):
+ 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
+ 
+ 	def validate(self):
+ 		self.validate_quantity()
+ 		self.validate_totals()
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/__init__.py b/ob_packstation/pack_station/doctype/pack_operator/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.js b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.js
+new file mode 100644
+index 0000000..635cada
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.js
+@@ -0,0 +1,33 @@
++// PINs and badge codes go straight to the server, which stores only salted hashes.
++frappe.ui.form.on("Pack Operator", {
++	refresh(frm) {
++		if (frm.is_new()) return;
++		frm.add_custom_button(__("Set PIN"), () => {
++			frappe.prompt(
++				[{ fieldname: "pin", fieldtype: "Password", label: __("New PIN (4 to 6 digits)"), reqd: 1 }],
++				(values) => call(frm, "set_pin", { pin: values.pin }, __("PIN changed")),
++				__("Set PIN"),
++				__("Save")
++			);
++		});
++		frm.add_custom_button(__("Set Badge"), () => {
++			frappe.prompt(
++				[{ fieldname: "badge_code", fieldtype: "Password", label: __("Badge code (scan it; empty removes the badge)") }],
++				(values) => call(frm, "set_badge", { badge_code: values.badge_code || "" }, __("Badge changed")),
++				__("Set Badge"),
++				__("Save")
++			);
++		});
++	},
++});
++
++function call(frm, method, args, done) {
++	frappe.call({
++		method: `ob_packstation.api.${method}`,
++		args: { operator: frm.doc.name, ...args },
++		callback: () => {
++			frappe.show_alert({ message: done, indicator: "green" });
++			frm.reload_doc();
++		},
++	});
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+new file mode 100644
+index 0000000..f864136
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+@@ -0,0 +1,179 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Operator",
++ "module": "Pack Station",
++ "creation": "2026-12-08 00:00:00.000000",
++ "modified": "2026-12-08 18:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "field_order": [
++  "operator_id",
++  "full_name",
++  "role",
++  "enabled",
++  "stations_section",
++  "all_stations",
++  "stations",
++  "login_section",
++  "pin_set",
++  "pin_changed_at",
++  "badge_set",
++  "badge_changed_at",
++  "pin_hash",
++  "pin_salt",
++  "pin_iterations",
++  "badge_hash"
++ ],
++ "fields": [
++  {
++   "fieldname": "operator_id",
++   "fieldtype": "Data",
++   "label": "Operator ID",
++   "reqd": 1,
++   "unique": 1,
++   "length": 40,
++   "in_list_view": 1,
++   "set_only_once": 1
++  },
++  {
++   "fieldname": "full_name",
++   "fieldtype": "Data",
++   "label": "Full Name",
++   "reqd": 1,
++   "in_list_view": 1,
++   "description": "Shown on the station login tiles"
++  },
++  {
++   "fieldname": "role",
++   "fieldtype": "Select",
++   "label": "Role",
++   "options": "Operator\nSupervisor",
++   "default": "Operator",
++   "reqd": 1,
++   "in_list_view": 1,
++   "description": "A supervisor may switch items and skip a label that did not print"
++  },
++  {
++   "fieldname": "enabled",
++   "fieldtype": "Check",
++   "label": "Enabled",
++   "default": "1",
++   "in_list_view": 1,
++   "description": "Operators are never deleted: untick to stop logins (stations drop them at their next config pull)"
++  },
++  {
++   "fieldname": "stations_section",
++   "fieldtype": "Section Break",
++   "label": "Stations"
++  },
++  {
++   "fieldname": "all_stations",
++   "fieldtype": "Check",
++   "label": "All Stations",
++   "default": "1"
++  },
++  {
++   "fieldname": "stations",
++   "fieldtype": "Table",
++   "label": "Allowed Stations",
++   "options": "Pack Operator Station",
++   "depends_on": "eval:!doc.all_stations"
++  },
++  {
++   "fieldname": "login_section",
++   "fieldtype": "Section Break",
++   "label": "Login",
++   "description": "Use Set PIN and Set Badge in the menu. PINs and badge codes are stored only as salted hashes."
++  },
++  {
++   "fieldname": "pin_set",
++   "fieldtype": "Check",
++   "label": "PIN Set",
++   "read_only": 1
++  },
++  {
++   "fieldname": "pin_changed_at",
++   "fieldtype": "Datetime",
++   "label": "PIN Changed At",
++   "read_only": 1
++  },
++  {
++   "fieldname": "badge_set",
++   "fieldtype": "Check",
++   "label": "Badge Set",
++   "read_only": 1
++  },
++  {
++   "fieldname": "badge_changed_at",
++   "fieldtype": "Datetime",
++   "label": "Badge Changed At",
++   "read_only": 1
++  },
++  {
++   "fieldname": "pin_hash",
++   "fieldtype": "Data",
++   "label": "PIN Hash",
++   "hidden": 1,
++   "read_only": 1,
++   "permlevel": 1,
++   "no_copy": 1,
++   "print_hide": 1,
++   "report_hide": 1
++  },
++  {
++   "fieldname": "pin_salt",
++   "fieldtype": "Data",
++   "label": "PIN Salt",
++   "hidden": 1,
++   "read_only": 1,
++   "permlevel": 1,
++   "no_copy": 1,
++   "print_hide": 1,
++   "report_hide": 1
++  },
++  {
++   "fieldname": "pin_iterations",
++   "fieldtype": "Int",
++   "label": "PIN Iterations",
++   "hidden": 1,
++   "read_only": 1,
++   "permlevel": 1,
++   "no_copy": 1,
++   "print_hide": 1,
++   "report_hide": 1
++  },
++  {
++   "fieldname": "badge_hash",
++   "fieldtype": "Data",
++   "label": "Badge Hash",
++   "hidden": 1,
++   "read_only": 1,
++   "permlevel": 1,
++   "unique": 1,
++   "no_copy": 1,
++   "print_hide": 1,
++   "report_hide": 1
++  }
++ ],
++ "permissions": [
++  {
++   "role": "System Manager",
++   "read": 1,
++   "write": 1,
++   "create": 1,
++   "delete": 0,
++   "report": 1,
++   "print": 1
++  }
++ ],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": [],
++ "autoname": "field:operator_id",
++ "naming_rule": "By fieldname",
++ "title_field": "full_name",
++ "show_title_field_in_link": 1,
++ "track_changes": 1
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.py b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.py
+new file mode 100644
+index 0000000..d35fe4e
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.py
+@@ -0,0 +1,35 @@
++import frappe
++from frappe import _
++from frappe.model.document import Document
++
++CREDENTIAL_FIELDS = ("pin_hash", "pin_salt", "pin_iterations", "badge_hash")
++
++
++class PackOperator(Document):
++	"""A person who packs at the stations; the PIN and badge are only ever stored as hashes.
++
++	Operators are never deleted (cartons link to them): disable one instead."""
++
++	def validate(self):
++		if not self.is_new() and self.operator_id != self.name:
++			frappe.throw(_("Operator ID cannot be changed"), frappe.CannotChangeConstantError)
++		self.validate_credentials_unchanged()
++		self.validate_stations()
++
++	def validate_credentials_unchanged(self):
++		"""Hashes are written only by set_pin and set_badge, never by a form save or an import."""
++		before = self.get_doc_before_save()
++		for field in CREDENTIAL_FIELDS:
++			stored = before.get(field) if before else None
++			if (self.get(field) or None) != (stored or None):
++				frappe.throw(_("Use Set PIN or Set Badge to change the login of an operator"))
++
++	def validate_stations(self):
++		seen = set()
++		for row in self.stations:
++			if row.station in seen:
++				frappe.throw(_("Allowed Stations row {0}: {1} is already listed").format(row.idx, row.station))
++			seen.add(row.station)
++
++	def on_trash(self):
++		frappe.throw(_("Pack Operators cannot be deleted; untick Enabled instead"))
+diff --git a/ob_packstation/pack_station/doctype/pack_operator_station/__init__.py b/ob_packstation/pack_station/doctype/pack_operator_station/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.json b/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.json
+new file mode 100644
+index 0000000..2d86993
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.json
+@@ -0,0 +1,29 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Operator Station",
++ "module": "Pack Station",
++ "creation": "2026-12-08 00:00:00.000000",
++ "modified": "2026-12-08 18:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "field_order": [
++  "station"
++ ],
++ "fields": [
++  {
++   "fieldname": "station",
++   "fieldtype": "Link",
++   "label": "Station",
++   "options": "Pack Station",
++   "reqd": 1,
++   "in_list_view": 1
++  }
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": [],
++ "istable": 1
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.py b/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.py
+new file mode 100644
+index 0000000..0a7fc1f
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_operator_station/pack_operator_station.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class PackOperatorStation(Document):
++	"""A pack station an operator may log in at."""
+diff --git a/ob_packstation/tests/test_operators.py b/ob_packstation/tests/test_operators.py
+new file mode 100644
+index 0000000..413f6f0
+--- /dev/null
++++ b/ob_packstation/tests/test_operators.py
+@@ -0,0 +1,294 @@
++import hashlib
++import hmac
++
++import frappe
++from frappe.tests import IntegrationTestCase
++
++from ob_packstation.api import get_station_operators, lookup_carton, receive_carton, set_badge, set_pin
++
++# Clearly fake test values; never real credentials.
++TEST_PIN = "1357"
++OTHER_TEST_PIN = "24680"
++TEST_BADGE = "TEST-BADGE-0001"
++HASH_FIELDS = ("pin_hash", "pin_salt", "badge_hash")
++OPERATOR_KEYS = {"operator_id", "full_name", "role", "pin_salt", "pin_iterations", "pin_hash", "badge_hash"}
++
++
++def pbkdf2(secret: str, salt_hex: str, iterations: int) -> str:
++	return hashlib.pbkdf2_hmac("sha256", secret.encode(), bytes.fromhex(salt_hex), iterations).hex()
++
++
++class TestPackOperators(IntegrationTestCase):
++	def setUp(self):
++		self.addCleanup(frappe.db.rollback)
++		self.addCleanup(frappe.set_user, "Administrator")
++		frappe.set_user("Administrator")
++		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]
++		self.user = self.make_user("station-op-t1@example.com")
++		self.station = self.make_station("OP1", self.user)
++		self.other_station = self.make_station("OP2", self.make_user("station-op-t2@example.com"))
++
++	def make_user(self, email):
++		frappe.get_doc(
++			{"doctype": "User", "email": email, "first_name": "Station", "send_welcome_email": 0}
++		).insert(ignore_permissions=True)
++		return email
++
++	def make_station(self, code, user):
++		return frappe.get_doc(
++			{
++				"doctype": "Pack Station",
++				"station_code": code,
++				"item": self.item,
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"packs_per_carton": 2,
++				"items_per_pack": 1,
++				"api_user": user,
++			}
++		).insert(ignore_permissions=True)
++
++	def make_operator(self, operator_id, role="Operator", stations=None, enabled=1, pin=TEST_PIN):
++		document = frappe.get_doc(
++			{
++				"doctype": "Pack Operator",
++				"operator_id": operator_id,
++				"full_name": f"Test {operator_id}",
++				"role": role,
++				"enabled": enabled,
++				"all_stations": int(stations is None),
++				"stations": [{"station": station} for station in stations or []],
++			}
++		).insert()
++		if pin:
++			set_pin(document.name, pin)
++		return document.name
++
++	def stored(self, operator):
++		return frappe.db.get_value("Pack Operator", operator, [*HASH_FIELDS, "pin_iterations"], as_dict=True)
++
++	def as_station(self):
++		frappe.set_user(self.user)
++		return get_station_operators()
++
++	def test_set_pin_stores_a_salted_slow_hash_and_never_the_pin(self):
++		operator = self.make_operator("OPT-1")
++		row = self.stored(operator)
++		self.assertGreaterEqual(row.pin_iterations, 200_000)
++		self.assertGreaterEqual(len(bytes.fromhex(row.pin_salt)), 16)
++		self.assertTrue(hmac.compare_digest(row.pin_hash, pbkdf2(TEST_PIN, row.pin_salt, row.pin_iterations)))
++		values = frappe.db.get_value("Pack Operator", operator, "*", as_dict=True)
++		self.assertNotIn(TEST_PIN, [str(value) for value in values.values()])
++		self.assertTrue(values.pin_set)
++		self.assertTrue(values.pin_changed_at)
++
++	def test_each_pin_gets_its_own_salt(self):
++		first = self.stored(self.make_operator("OPT-1"))
++		second = self.stored(self.make_operator("OPT-2"))
++		self.assertNotEqual(first.pin_salt, second.pin_salt)
++		self.assertNotEqual(first.pin_hash, second.pin_hash)
++
++	def test_set_pin_accepts_only_four_to_six_digits(self):
++		operator = self.make_operator("OPT-1", pin=None)
++		for bad in ("123", "1234567", "12a4", "12 34", "", None, 1234, "١٢٣٤"):
++			with self.assertRaises(frappe.ValidationError, msg=repr(bad)):
++				set_pin(operator, bad)
++		set_pin(operator, OTHER_TEST_PIN)
++		row = self.stored(operator)
++		self.assertEqual(row.pin_hash, pbkdf2(OTHER_TEST_PIN, row.pin_salt, row.pin_iterations))
++
++	def test_only_a_system_manager_may_set_a_pin_or_badge(self):
++		operator = self.make_operator("OPT-1")
++		frappe.set_user(self.user)
++		with self.assertRaises(frappe.PermissionError):
++			set_pin(operator, OTHER_TEST_PIN)
++		with self.assertRaises(frappe.PermissionError):
++			set_badge(operator, TEST_BADGE)
++		frappe.set_user("Guest")
++		with self.assertRaises(frappe.PermissionError):
++			set_pin(operator, OTHER_TEST_PIN)
++
++	def test_set_pin_of_unknown_operator_is_refused(self):
++		with self.assertRaises(frappe.DoesNotExistError):
++			set_pin("NO-SUCH-OPERATOR", TEST_PIN)
++
++	def test_badge_is_stored_as_a_hash_unique_and_clearable(self):
++		first = self.make_operator("OPT-1")
++		second = self.make_operator("OPT-2")
++		set_badge(first, TEST_BADGE)
++		row = self.stored(first)
++		self.assertTrue(row.badge_hash)
++		self.assertNotIn(TEST_BADGE, str(frappe.db.get_value("Pack Operator", first, "*", as_dict=True)))
++		with self.assertRaises(frappe.ValidationError):
++			set_badge(second, TEST_BADGE)
++		set_badge(first, "")
++		self.assertFalse(self.stored(first).badge_hash)
++		self.assertFalse(frappe.db.get_value("Pack Operator", first, "badge_set"))
++		set_badge(second, TEST_BADGE)
++		self.assertTrue(self.stored(second).badge_hash)
++
++	def test_badge_codes_must_be_short_printable_text(self):
++		operator = self.make_operator("OPT-1")
++		for bad in ("abc", "x" * 65, "BADGE\n01", 12345):
++			with self.assertRaises(frappe.ValidationError, msg=repr(bad)):
++				set_badge(operator, bad)
++
++	def test_station_gets_hashes_of_allowed_enabled_operators_and_can_verify_offline(self):
++		everywhere = self.make_operator("OPT-ALL", role="Supervisor")
++		here = self.make_operator("OPT-HERE", stations=["OP1"])
++		self.make_operator("OPT-THERE", stations=["OP2"])
++		self.make_operator("OPT-OFF", enabled=0)
++		self.make_operator("OPT-NOPIN", pin=None)
++		set_badge(here, TEST_BADGE)
++		reply = self.as_station()
++		operators = {row["operator_id"]: row for row in reply["operators"]}
++		self.assertEqual(set(operators), {everywhere, here})
++		for row in operators.values():
++			self.assertEqual(set(row), OPERATOR_KEYS)
++		self.assertEqual(operators[everywhere]["role"], "Supervisor")
++		self.assertEqual(operators[here]["full_name"], "Test OPT-HERE")
++		row = operators[here]
++		self.assertEqual(row["pin_hash"], pbkdf2(TEST_PIN, row["pin_salt"], row["pin_iterations"]))
++		self.assertIsNone(operators[everywhere]["badge_hash"])
++		badge = pbkdf2(TEST_BADGE, reply["badge_salt"], reply["badge_iterations"])
++		self.assertEqual(row["badge_hash"], badge)
++		self.assertGreaterEqual(reply["badge_iterations"], 200_000)
++
++	def test_an_operator_with_only_a_badge_is_listed_without_a_pin(self):
++		operator = self.make_operator("OPT-BADGE", pin=None)
++		set_badge(operator, TEST_BADGE)
++		row = self.as_station()["operators"][0]
++		self.assertEqual(row["operator_id"], operator)
++		self.assertIsNone(row["pin_hash"])
++
++	def test_operator_list_needs_a_station_user(self):
++		self.make_operator("OPT-1")
++		frappe.set_user("Guest")
++		with self.assertRaises(frappe.PermissionError):
++			get_station_operators()
++		frappe.set_user("Administrator")
++		with self.assertRaises(frappe.PermissionError):
++			get_station_operators()
++
++	def test_operator_list_touches_the_station(self):
++		self.as_station()
++		self.assertTrue(frappe.db.get_value("Pack Station", "OP1", "last_seen"))
++
++	def test_operators_cannot_be_deleted_only_disabled(self):
++		operator = self.make_operator("OPT-1")
++		self.assertFalse([row for row in frappe.get_meta("Pack Operator").permissions if row.delete])
++		with self.assertRaises(frappe.ValidationError):
++			frappe.delete_doc("Pack Operator", operator, ignore_permissions=True)
++		self.assertTrue(frappe.db.exists("Pack Operator", operator))
++		self.assertTrue(frappe.get_meta("Pack Operator").track_changes)
++
++	def test_hash_fields_are_hidden_read_only_and_above_every_role(self):
++		meta = frappe.get_meta("Pack Operator")
++		levels = {row.permlevel for row in meta.permissions}
++		for field in (*HASH_FIELDS, "pin_iterations"):
++			df = meta.get_field(field)
++			self.assertTrue(df.hidden and df.read_only, field)
++			self.assertNotIn(df.permlevel, levels, field)
++
++	def test_a_desk_save_cannot_write_the_hashes(self):
++		operator = self.make_operator("OPT-1")
++		before = self.stored(operator)
++		document = frappe.get_doc("Pack Operator", operator)
++		document.pin_hash = "00" * 32
++		with self.assertRaises(frappe.ValidationError):
++			document.save()
++		self.assertEqual(self.stored(operator), before)
++
++	def test_hashes_do_not_reach_the_version_history(self):
++		operator = self.make_operator("OPT-1")
++		set_pin(operator, OTHER_TEST_PIN)
++		set_badge(operator, TEST_BADGE)
++		document = frappe.get_doc("Pack Operator", operator)
++		document.full_name = "Renamed Operator"
++		document.save()
++		row = self.stored(operator)
++		for version in frappe.get_all("Version", filters={"ref_doctype": "Pack Operator", "docname": operator}, pluck="data"):
++			for secret in (row.pin_hash, row.pin_salt, row.badge_hash):
++				self.assertNotIn(secret, version)
++
++	def test_operator_id_is_unique_and_fixed(self):
++		operator = self.make_operator("OPT-1")
++		with self.assertRaises(frappe.DuplicateEntryError):
++			self.make_operator("OPT-1")
++		document = frappe.get_doc("Pack Operator", operator)
++		document.operator_id = "OPT-RENAMED"
++		with self.assertRaises(frappe.ValidationError):
++			document.save()
++
++	def test_role_is_operator_or_supervisor(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.make_operator("OPT-1", role="Boss")
++
++	def test_a_station_is_listed_once(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.make_operator("OPT-1", stations=["OP1", "OP1"])
++
++	def carton(self, **extra):
++		weights = (500, 500)
++		return {
++			"carton_code": "OP1-0001",
++			"station_code": "OP1",
++			"item": self.item,
++			"pack_count": 2,
++			"items_per_pack": 1,
++			"qty": 2,
++			"total_weight_grams": sum(weights),
++			"target_weight_grams": 500,
++			"tolerance_grams": 10,
++			"is_partial": 0,
++			"closed_at": "2026-12-08 10:30:00",
++			"reprint_count": 0,
++			"packs": [{"sequence": i + 1, "weight_grams": w} for i, w in enumerate(weights)],
++			**extra,
++		}
++
++	def test_carton_records_who_packed_and_who_closed(self):
++		packer = self.make_operator("OPT-PACK")
++		closer = self.make_operator("OPT-CLOSE", role="Supervisor")
++		frappe.set_user(self.user)
++		receive_carton(self.carton(operator_id=packer, closed_by_id=closer))
++		row = frappe.db.get_value("Carton", "OP1-0001", ["operator", "closed_by", "review_note"], as_dict=True)
++		self.assertEqual((row.operator, row.closed_by), (packer, closer))
++		self.assertFalse(row.review_note)
++		self.assertNotIn("operator", lookup_carton("OP1-0001"))
++
++	def test_carton_without_operators_from_an_older_station_is_accepted(self):
++		frappe.set_user(self.user)
++		self.assertTrue(receive_carton(self.carton())["created"])
++		self.assertTrue(receive_carton(self.carton(carton_code="OP1-0002", operator_id=None, closed_by_id=None))["created"])
++		self.assertFalse(frappe.db.get_value("Carton", "OP1-0001", "operator"))
++
++	def test_unknown_operator_is_kept_out_of_the_link_and_noted_for_review(self):
++		frappe.set_user(self.user)
++		self.assertTrue(receive_carton(self.carton(operator_id="GHOST-1", closed_by_id="GHOST-2"))["created"])
++		row = frappe.db.get_value("Carton", "OP1-0001", ["operator", "closed_by", "review_note"], as_dict=True)
++		self.assertFalse(row.operator)
++		self.assertFalse(row.closed_by)
++		self.assertIn("GHOST-1", row.review_note)
++		self.assertIn("GHOST-2", row.review_note)
++
++	def test_operator_ids_must_be_text(self):
++		frappe.set_user(self.user)
++		with self.assertRaises(frappe.ValidationError):
++			receive_carton(self.carton(operator_id=12))
++		self.assertFalse(frappe.db.exists("Carton", "OP1-0001"))
++
++	def test_carton_operators_are_read_only_and_cannot_be_changed(self):
++		packer = self.make_operator("OPT-PACK")
++		other = self.make_operator("OPT-OTHER")
++		frappe.set_user(self.user)
++		receive_carton(self.carton(operator_id=packer, closed_by_id=packer))
++		frappe.set_user("Administrator")
++		meta = frappe.get_meta("Carton")
++		for field in ("operator", "closed_by"):
++			self.assertTrue(meta.get_field(field).read_only, field)
++			self.assertEqual(meta.get_field(field).options, "Pack Operator")
++			document = frappe.get_doc("Carton", "OP1-0001")
++			document.set(field, other)
++			with self.assertRaises(frappe.ValidationError):
++				document.save()

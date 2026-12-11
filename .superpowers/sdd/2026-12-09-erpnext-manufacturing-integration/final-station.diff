@@ -1,0 +1,2469 @@
+diff --git a/README.md b/README.md
+index cb04ad6..44f8024 100644
+--- a/README.md
++++ b/README.md
+@@ -56,6 +56,6 @@ uv venv && uv pip install -e ".[dev]"
+ ruff check src deploy tests
+ ```
+ 
+ ## Status
+ 
+-Built and tested against simulated devices on a Raspberry Pi 4 (800x480 touch display). Still to do on real hardware: the RS-232 scale protocol parser and the Helett H30C Pro label layout. Dashboard and Dispatch tabs are not part of this project yet.
++Runs on a Raspberry Pi 4 (800x480 touch display) with the real OPAL004 Bluetooth scale and the Helett H30C Pro Bluetooth printer (TSPL, 35 x 25 mm labels three across: one carton prints a row of three identical labels, see `docs/img/label-35x25-3up.png`). The printer link and TSPL were checked on the Pi; a printed label is not verified yet: the loaded roll is not direct thermal and prints blank (see the runbook). Still to do: the RS-232 scale protocol parser. Dashboard and Dispatch tabs are not part of this project yet.
+diff --git a/deploy/label_preview.py b/deploy/label_preview.py
+new file mode 100644
+index 0000000..554ef27
+--- /dev/null
++++ b/deploy/label_preview.py
+@@ -0,0 +1,59 @@
++"""Draw one printed row of carton labels as a 203 dpi PNG, from the real TSPL program.
++
++Example (the Helett 35 x 25 mm stock, three across):
++    .venv/bin/python deploy/label_preview.py --out docs/img/label-35x25-3up.png \
++        --width 35 --height 25 --columns 3 --pitch 37 --margin 1
++
++One pixel is one printer dot; grey outlines are the label edges. Text is a stand-in monospace
++font stretched to the printer font's cell, so positions and sizes are exact, letter shapes not.
++"""
++
++import argparse
++import os
++import sys
++from datetime import datetime
++
++os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
++
++from PySide6.QtGui import QGuiApplication
++
++from packstation.printing.label import LabelContent, LabelSize, mm_to_dots
++from packstation.printing.preview import row_image
++from packstation.printing.tspl import render_tspl
++
++
++def main() -> None:
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--out", required=True)
++    parser.add_argument("--width", type=int, default=35)
++    parser.add_argument("--height", type=int, default=25)
++    parser.add_argument("--columns", type=int, default=3)
++    parser.add_argument("--pitch", type=float, default=None)
++    parser.add_argument("--margin", type=float, default=1)
++    parser.add_argument("--code", default="S01-HAFATQD7YM")
++    parser.add_argument("--item", default="Round 500ML T/T")
++    parser.add_argument("--packs", type=int, default=10)
++    parser.add_argument("--per-pack", type=int, default=100)
++    parser.add_argument("--grams", type=int, default=45120)
++    parser.add_argument("--partial", action="store_true")
++    parser.add_argument("--scale", type=int, default=1, help="enlarge the PNG this many times")
++    args = parser.parse_args()
++    size = LabelSize(args.width, args.height, columns=args.columns, column_pitch_mm=args.pitch,
++                     margin_left_mm=args.margin)
++    content = LabelContent(
++        carton_code=args.code, item_name=args.item, pack_count=args.packs,
++        items_per_pack=args.per_pack, total_weight_g=args.grams,
++        closed_at=datetime(2026, 12, 9, 14, 32), station_code="S01", is_partial=args.partial,
++    )
++    program = render_tspl(content, size)
++    _app = QGuiApplication(sys.argv[:1])
++    cells = [(offset, mm_to_dots(args.width)) for offset in size.column_offsets_dots]
++    image = row_image(program, cells)
++    if args.scale > 1:
++        image = image.scaled(image.width() * args.scale, image.height() * args.scale)
++    image.save(args.out)
++    sys.stdout.write(program.decode("ascii"))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/docs/demo-runbook.md b/docs/demo-runbook.md
+index bf8c416..ace0e55 100644
+--- a/docs/demo-runbook.md
++++ b/docs/demo-runbook.md
+@@ -54,10 +54,37 @@ was seeded with a made-up item cannot be matched to an ERPNext item later.
+    print time (or "Skipped" with the supervisor and the reason after "Label done by hand"); a
+    carton synced before its label is done shows "Pending" until the station reports it.
+ 5. Cut the Pi's network, close another carton (the label still prints, the screen shows
+    "waiting to sync"), restore the network: exactly one new Carton arrives, no duplicate.
+ 
++## ERPNext posting
++
++ERPNext can turn each synced carton into stock: a Stock Entry per carton and a Serial No named
++by the carton code. All of it happens in the ERPNext app (`ob_packstation`), after the carton has
++synced. The app README's "Stock posting" section is the full guide.
++
++- **What the station does:** the same as before. It syncs each closed carton once
++  (`receive_carton`), and the reply is unchanged. A posting failure in ERPNext never refuses,
++  delays or blocks a carton, so packing goes on.
++- **What it does not do:** it posts no stock, picks no Work Order and knows nothing about
++  posting. Posting has no setting, screen or log line on the station.
++- **Nothing changes on the Pi:** there is no new config key, service or step. Builds from
++  `b2939ea` on also send telemetry on the existing config pull: the unsynced backlog, the scale
++  and printer state words, and the software version. An ERPNext app without telemetry ignores
++  those values.
++- **Upgrade order:** upgrade the ERPNext app before the stations (see the 417 note under
++  "Printer and labels").
++- **Where to look in ERPNext:**
++  - The **Pack Station** entry on the ERPNext rail opens the **Packing** workspace, with cards,
++    charts and reports.
++  - The Carton form's Stock section shows the Stock Status, the Stock Entry, the Work Order,
++    the Serial No and any error.
++  - **Posting Exceptions** lists Failed and Held cartons, with Repost for managers.
++  - **Station Health** shows last seen, the sync backlog, the device states and the version.
++- Posting is off until a manager turns it on in Pack Station Settings. Cartons synced while it
++  is off stay "Not Applicable" until a manager runs "Post existing cartons".
++
+ ## Run the offline demo (no ERPNext)
+ 
+ A new config has operator login on (`"login_required": true`), and the offline demo has no
+ operators, so the screen would stay locked with "No operators loaded - connect to ERP once".
+ Turn login off first:
+@@ -325,13 +352,15 @@ OPAL004 reports every 100 ms, so the default 0.5 s is right for it.
+ An unstable (settling) reading restarts the hold but is not a scale fault.
+ 
+ ## Printer and labels
+ 
+ - The label size is `label_width_mm` x `label_height_mm` in `config.json` (default 100 x 75 mm,
+-  whole mm, width 50-120, height 30-300); set it to the media loaded in the printer and restart
++  whole mm, width 25-120, height 20-300, and the whole row at most `label_head_width_mm`,
++  default 104 mm); set it to the media loaded in the printer and restart
+   the service. The layout scales to the size; on a short label the station line is left out
+-  first, then the closed time.
++  first, then the closed time. Below 50 x 30 mm the compact layout is used (see the Helett
++  section below). Several labels across the roll: see `label_columns` below.
+ - The label prints the closed time in the station's local time zone (set it with
+   `timedatectl`), and the item name the carton was opened with, even if the item changes later.
+ - A write to the printer gives up after 5 s ("Printer device ... did not accept data"); the
+   weighing screen keeps running while the printer is busy.
+ - A carton whose label did not print blocks further packing. Fix the printer and press "Reprint
+@@ -354,10 +383,104 @@ An unstable (settling) reading restarts the hold but is not a scale fault.
+ - "Station not responding" over the whole screen means no state arrived from the service for
+   3 s; the buttons are off until it recovers. Check `journalctl --user -u packstation.service`.
+ - Changing between a real and a simulated printer is refused while any closed carton is still
+   unprinted. Print or skip those labels first, or start from a fresh database.
+ 
++## The real printer: Helett H30C Pro over Bluetooth (TSPL, 35 x 25 mm, three across)
++
++- Bluetooth: use the CLASSIC address `DC:1D:30:0E:A2:92` (name `H30C Pro_A292`, Serial Port
++  profile, RFCOMM channel 1). The printer also advertises a Bluetooth LE address (a name ending
++  in `-LE`): that one is for phone apps and cannot take an RFCOMM connection; do not pair it.
++  The printer is paired once (`bluetoothctl pair DC:1D:30:0E:A2:92`); never remove or re-pair it
++  to fix a busy link (see below).
++- Language: TSPL. `ESC ! ?` (bytes `1B 21 3F`) answers one status byte, `00` = ready. ZPL
++  (`~HS`) gets garbage back, so `label_language` must be `tspl`.
++- Media: DIRECT THERMAL labels, 35 x 25 mm, three across one roll. Thermal-transfer stock (which
++  needs a ribbon) prints NOTHING: the printer feeds blank labels and reports no error. Test a
++  label before loading it: scratch it hard with a fingernail; direct thermal turns grey/black,
++  thermal-transfer stays white. The stock loaded on 2026-12-09 failed this test (even the
++  printer's own SELFTEST came out blank), so no real print could be checked yet.
++- One print is one ROW: the same carton label three times (identical code and QR), printed
++  once. A reprint prints the row again. Peel all three; spares can go on the other sides of the
++  carton.
++- `config.json` on the Pi:
++
++```
++"printer_kind": "bluetooth", "printer_port": "DC:1D:30:0E:A2:92", "printer_channel": 1,
++"label_language": "tspl",
++"label_width_mm": 35, "label_height_mm": 25, "label_columns": 3,
++"label_column_pitch_mm": 37, "label_margin_left_mm": 1, "label_row_gap_mm": 3,
++"label_density": 8, "label_speed": 4, "label_direction": 0, "label_head_width_mm": 104
++```
++
++  **Head width conflict (open):** this row is 111 mm (1 + 37 + 37 + 35 + 1), and three 35 mm
++  labels alone are 105 mm, but `label_head_width_mm` defaults to 104 mm (832 dots, a typical
++  4-inch head). The station REFUSES to start with a row wider than the head, rather than let
++  the right side of the third label (quantity, weight, time) silently not print. The H30C Pro's
++  real printable width is NOT verified: read it from the printer manual, the seller's spec
++  sheet or the SELFTEST page, and set `label_head_width_mm` to it. If it really is 104 mm, a
++  3-across 35 mm roll cannot be printed whole on this printer: use 2 columns or a 2-across roll.
++  The Pi runs the code before this check (2e8be9e); do not upgrade it until this is settled.
++
++  `label_columns` 1-4 (default 1: one label per print, as before), `label_column_pitch_mm`
++  left edge to left edge (default label width + 2 mm), `label_margin_left_mm` from the roll's
++  left edge to the first label (default 1 mm; with one column it is not used unless
++  `label_row_width_mm` is set), `label_row_width_mm` the TSPL page width (default margins +
++  columns: 1 + 37 + 37 + 35 + 1 = 111 mm; at most 120), `label_row_gap_mm` the gap between rows
++  (TSPL `GAP`, default 3 mm; `0` means continuous media with no gaps; it must match the roll,
++  and the printer remembers it), `label_density` 0-15 (darkness, default 8), `label_speed` 1-6
++  inches per second (default 4), `label_direction` 0 or 1 (TSPL `DIRECTION`: 1 prints rotated
++  180 degrees relative to the feed; default 0), `label_head_width_mm` the printable width of the
++  print head (default 104 mm, unverified for this printer, see above; 25-120). Pitch and margin were not measured on the roll: measure them
++  (calibration below) and adjust. Restart `packstation.service` after a change.
++- Compact layout (each 35 x 25 mm cell, 280 x 200 dots): QR code of the carton code top left
++  (4-dot modules, 4-module quiet zone), the carton code under it (font 2, split on two lines at
++  the hyphen when too long, never cut), beside the QR code the pieces, packs, PARTIAL, weight
++  and closed time (local), the item name last. Nothing comes nearer than 1 mm to a label edge.
++  The code, the quantity, PARTIAL and the weight are never smaller than TSPL font 2 (12 x 20
++  dots, about 2.5 mm tall); only the pack count and the closed time may use font 1. When space
++  runs out the closed time moves under the code, the pack count shrinks, then the item name is
++  left out. Previews: `docs/img/label-35x25-3up.png` (full) and
++  `docs/img/label-35x25-3up-partial.png` (partial).
++  Preview: `.venv/bin/python deploy/label_preview.py --out row.png` draws the row from the real
++  TSPL program at 203 dpi (`docs/img/label-35x25-3up.png`).
++- Status: before each label the station asks `ESC ! ?`; head open, paper jam, out of paper,
++  paused, printer error (and bit 0x40, possibly cover open) stop the label with that reason, the
++  raw status byte and what to do, e.g. "Printer reports: paper jam, out of paper (status 06) -
++  reseat the roll, press feed or calibrate (check label_row_gap_mm), then Retry" (and the usual
++  Retry / Printer setup / supervisor skip). A fault reported after the label says the row may
++  have printed partly: look at the labels before Retry, or skip. Asked again after the label, so every byte reached the
++  printer before the connection closes. No answer is not an error (the label is sent).
++  Seen on 2026-12-09 with the blank-printing roll: after a row fed, the printer answered `06`
++  (paper jam + out of paper), so the next label was refused with that reason; usually the gap
++  sensor lost the row. Other cause: a GAP that does not match the roll (wrong
++  `label_row_gap_mm`, or continuous media with a non-zero gap). Reseat the roll, check the gap,
++  calibrate (below), then Retry.
++- GAP change: before Task 13 every TSPL job sent `GAP 0,0` (continuous media); now it sends
++  `GAP <label_row_gap_mm> mm,0 mm` (default 3 mm) plus `DENSITY` and `SPEED`. On die-cut labels
++  that is right; a station on continuous paper must set `"label_row_gap_mm": 0`.
++- "refused the connection on channel N": the wrong `printer_channel` (1-30, Helett: 1) or the
++  '-LE' address.
++- Link: every label opens its own connection, so a printer switched off and on is found again
++  by the next label (or Retry). "Device or resource busy" (BlueZ kept a link up) runs
++  `bluetoothctl disconnect DC:1D:30:0E:A2:92` and tries again, twice; if it stays busy the error
++  says `bluetoothctl power off; bluetoothctl power on` (this also drops the scale for a moment;
++  it reconnects). The whole send gives up after 10 s (twice the 5 s transport timeout), inside
++  the screen's print deadline.
++- Printer checks without the station (stop `packstation.service` first: the printer takes one
++  connection). SELFTEST prints the printer's settings page (on blank-staying media it is blank
++  too):
++  `~/packstation/venv/bin/python -c "import socket; s=socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM); s.settimeout(5); s.connect(('DC:1D:30:0E:A2:92', 1)); s.sendall(b'\x1b!?'); print(s.recv(1)); s.sendall(b'SELFTEST\r\n'); s.close()"`
++- Calibration (once per roll type): with the printer on and the roll loaded, hold the feed
++  button until it beeps (gap sensor calibration on most Helett models) or send
++  `GAPDETECT\r\n` the same way as SELFTEST; it feeds a few rows and learns the row and gap
++  length. Then print a test label from Devices -> Printer -> Test and check that each of the
++  three labels sits inside its cell; shift with `label_margin_left_mm` / `label_column_pitch_mm`
++  (8 dots per mm). Check the THIRD label's right side explicitly: if it is cut off, the head is
++  narrower than `label_head_width_mm` says. If the print is upside down relative to the roll,
++  set `"label_direction": 1` (this moves x = 0 to the other edge, so re-check the margin).
++
+ ### Close and print animation
+ 
+ - When a carton closes (full or early) the screen plays "Closing carton" (packs drop in, the lid
+   closes), then "Printing label" (the label card, showing code, item, packs and pieces, weight
+   and closed time, slides out of the printer slot), then "Label printed - stick it on the
+diff --git a/docs/img/label-35x25-3up-partial.png b/docs/img/label-35x25-3up-partial.png
+new file mode 100644
+index 0000000..bc86653
+Binary files /dev/null and b/docs/img/label-35x25-3up-partial.png differ
+diff --git a/docs/img/label-35x25-3up.png b/docs/img/label-35x25-3up.png
+new file mode 100644
+index 0000000..16381f6
+Binary files /dev/null and b/docs/img/label-35x25-3up.png differ
+diff --git a/src/packstation/__main__.py b/src/packstation/__main__.py
+index 3a7d421..09a292c 100644
+--- a/src/packstation/__main__.py
++++ b/src/packstation/__main__.py
+@@ -19,17 +19,19 @@ from packstation.devices import (
+     is_serial_path,
+     validate_choice,
+ )
+ from packstation.ipc import IpcServer
+ from packstation.printing.transport import (
++    RFCOMM_CHANNEL,
+     BluetoothPrinter,
+     PrinterTransport,
+     RawDevicePrinter,
+     SerialPrinter,
+     SimulatedPrinter,
+     UnconfiguredPrinter,
+ )
++from packstation.printing.tspl import TSPL_STATUS_QUERY
+ from packstation.scale.base import Scale
+ from packstation.scale.protocols import PROTOCOLS, default_protocol, make_parser
+ from packstation.scale.serial_scale import BluetoothScale, SerialScale, UnconfiguredScale
+ from packstation.scale.simulated import SimulatedScale
+ from packstation.service import RuntimeOptions, StationService
+@@ -48,13 +50,19 @@ class DeviceOptions:
+     scale_baud: int = 9600
+     scale_protocol: str | None = None  # None: opal_kg for Bluetooth, weight_unit for wired
+     printer_path: str | None = None
+     printer_port: str | None = None
+     printer_kind: str | None = None
++    printer_channel: int = RFCOMM_CHANNEL  # Bluetooth serial port channel (Helett H30C Pro: 1)
+     label_language: str = "zpl"
+     socket_path: str = DEFAULT_SOCKET_PATH
+ 
++    def __post_init__(self) -> None:
++        channel = self.printer_channel
++        if isinstance(channel, bool) or not isinstance(channel, int) or not 1 <= channel <= 30:
++            raise ValueError(f"printer_channel must be a whole number from 1 to 30, got {channel!r}")
++
+     @classmethod
+     def from_file(cls, path: Path) -> "DeviceOptions":
+         """Read the optional device settings from the same configuration file."""
+         known = cls.__dataclass_fields__
+         values = json.loads(Path(path).read_text())
+@@ -128,17 +136,22 @@ def build_scale_for(
+     if choice.is_address:
+         return BluetoothScale(choice.port, parser, stale_after_seconds=stale_after_seconds)
+     return SerialScale(choice.port, baud, parser, stale_after_seconds=stale_after_seconds)
+ 
+ 
+-def build_printer_for(choice: DeviceChoice) -> PrinterTransport:
++def build_printer_for(
++    choice: DeviceChoice, label_language: str = "zpl", channel: int = RFCOMM_CHANNEL
++) -> PrinterTransport:
++    """The printer transport for a choice; a TSPL Bluetooth printer is asked for its status
++    around each label (paper out, head open)."""
+     if choice.is_simulated:
+         return SimulatedPrinter()
+     if not choice.port:
+         return UnconfiguredPrinter()
+     if choice.is_address:
+-        return BluetoothPrinter(choice.port)
++        status = TSPL_STATUS_QUERY if label_language == "tspl" else None
++        return BluetoothPrinter(choice.port, channel=channel, status_query=status)
+     if is_serial_path(choice.port):
+         return SerialPrinter(choice.port)
+     return RawDevicePrinter(choice.port)
+ 
+ 
+@@ -148,11 +161,13 @@ def build_scale(
+     choice = resolve_devices(options, simulate, True)[0]
+     return build_scale_for(choice, options.scale_baud, stale_after_seconds)
+ 
+ 
+ def build_printer(options: DeviceOptions, simulate: bool) -> PrinterTransport:
+-    return build_printer_for(resolve_devices(options, True, simulate)[1])
++    return build_printer_for(
++        resolve_devices(options, True, simulate)[1], options.label_language, options.printer_channel
++    )
+ 
+ 
+ def run_tick_loop(service: StationService, server: IpcServer, stop: threading.Event) -> None:
+     """Poll every 100 ms; one failed step must never stop weighing."""
+     while not stop.wait(TICK_SECONDS):
+@@ -203,31 +218,38 @@ def main(arguments: list[str] | None = None) -> None:
+     args = parse_arguments(arguments)
+     try:
+         config = StationConfig.from_file(args.config)
+     except ValueError as error:
+         raise SystemExit(f"Invalid configuration: {error}") from error
+-    devices = DeviceOptions.from_file(args.config)
++    try:
++        devices = DeviceOptions.from_file(args.config)
++    except ValueError as error:
++        raise SystemExit(f"Invalid configuration: {error}") from error
+     if devices.scale_protocol is not None and devices.scale_protocol not in PROTOCOLS:
+         raise SystemExit(
+             f"Invalid configuration: scale_protocol {devices.scale_protocol!r} is not one of"
+             f" {', '.join(PROTOCOLS)}"
+         )
+     simulate_scale, simulate_printer = simulation_modes(args)
+     scale_choice, printer_choice = resolve_devices(devices, simulate_scale, simulate_printer)
+     store = CartonStore(config.db_path, station_code=config.station_code)
+     ensure_printer_mode(store, printer_choice.is_simulated)
+-    worker = SyncWorker(store, config)
++    # The service is built below; the worker reads its telemetry only once it runs.
++    worker = SyncWorker(store, config, telemetry=lambda: service.telemetry())
+ 
+     def make_scale(choice: DeviceChoice) -> Scale:
+         return build_scale_for(
+             choice, devices.scale_baud, config.scale_stale_after_s, devices.scale_protocol
+         )
+ 
++    def make_printer(choice: DeviceChoice) -> PrinterTransport:
++        return build_printer_for(choice, devices.label_language, devices.printer_channel)
++
+     service = StationService(
+         config,
+         make_scale(scale_choice),
+-        build_printer_for(printer_choice),
++        make_printer(printer_choice),
+         store,
+         options=RuntimeOptions(
+             devices.label_language,
+             allow_simulation=scale_choice.is_simulated,
+             simulated_devices=frozenset(
+@@ -240,11 +262,11 @@ def main(arguments: list[str] | None = None) -> None:
+         config_refresher=worker.pull_config_now,
+         devices=DeviceSetup(
+             scale=scale_choice,
+             printer=printer_choice,
+             build_scale=make_scale,
+-            build_printer=build_printer_for,
++            build_printer=make_printer,
+             config_path=args.config,
+             bluetooth=BluetoothControl(),
+         ),
+     )
+     server = IpcServer(args.socket or Path(devices.socket_path), service.handle_command)
+diff --git a/src/packstation/config.py b/src/packstation/config.py
+index 1a94980..08a4298 100644
+--- a/src/packstation/config.py
++++ b/src/packstation/config.py
+@@ -3,20 +3,35 @@
+ import json
+ from dataclasses import dataclass
+ from pathlib import Path
+ 
+ from packstation.printing.label import (
++    DEFAULT_DENSITY,
+     DEFAULT_LABEL_HEIGHT_MM,
+     DEFAULT_LABEL_WIDTH_MM,
++    DEFAULT_MARGIN_LEFT_MM,
++    DEFAULT_ROW_GAP_MM,
++    DEFAULT_SPEED,
+     LabelSize,
+ )
+ from packstation.scale.base import DEFAULT_STALE_AFTER_SECONDS
+ from packstation.weighing import DEFAULT_STABLE_BAND_G, HOLD_MS
+ 
+ DEFAULT_SCALE_STALE_AFTER_S = DEFAULT_STALE_AFTER_SECONDS
+-LABEL_WIDTH_RANGE_MM = (50, 120)
+-LABEL_HEIGHT_RANGE_MM = (30, 300)
++# One label (one column of the roll). Below 50 x 30 mm the compact layout is used.
++LABEL_WIDTH_RANGE_MM = (25, 120)
++LABEL_HEIGHT_RANGE_MM = (20, 300)
++LABEL_COLUMNS_RANGE = (1, 4)
++LABEL_ROW_WIDTH_MAX_MM = 120  # the printer page: no 4-inch printer takes more
++# Printable width of the print head. 104 mm (832 dots) is a typical 4-inch head; the Helett
++# H30C Pro's real width is NOT verified - confirm it from the manual or the SELFTEST page.
++DEFAULT_LABEL_HEAD_WIDTH_MM = 104
++LABEL_HEAD_WIDTH_RANGE_MM = (25, 120)
++LABEL_MARGIN_RANGE_MM = (0, 10)
++LABEL_ROW_GAP_RANGE_MM = (0, 10)
++LABEL_DENSITY_RANGE = (0, 15)  # TSPL DENSITY: darkness
++LABEL_SPEED_RANGE = (1, 6)  # TSPL SPEED: inches per second
+ DEFAULT_AUTO_LOCK_MINUTES = 15
+ AUTO_LOCK_RANGE_MINUTES = (0, 720)  # 0: never lock on idle
+ # How far a reading of the 1 s hold may stray from the hold's mean. 5 g is one division of the
+ # OPAL scale; the counter never uses more than half the item's tolerance.
+ STABLE_BAND_RANGE_G = (1, 50)
+@@ -30,10 +45,20 @@ class StationConfig:
+     api_secret: str
+     db_path: Path
+     scale_stale_after_s: float = DEFAULT_SCALE_STALE_AFTER_S
+     label_width_mm: int = DEFAULT_LABEL_WIDTH_MM
+     label_height_mm: int = DEFAULT_LABEL_HEIGHT_MM
++    # Labels across the roll; the same label prints in every column (see LabelSize).
++    label_columns: int = 1
++    label_column_pitch_mm: float | None = None  # None: label width + 2 mm
++    label_margin_left_mm: float = DEFAULT_MARGIN_LEFT_MM
++    label_row_width_mm: float | None = None  # None: margins + columns
++    label_row_gap_mm: float = DEFAULT_ROW_GAP_MM
++    label_density: int = DEFAULT_DENSITY
++    label_speed: int = DEFAULT_SPEED
++    label_direction: int = 0  # TSPL DIRECTION 0 or 1
++    label_head_width_mm: float = DEFAULT_LABEL_HEAD_WIDTH_MM
+     reduce_motion: bool = False
+     # Operator login. A config without the key keeps the earlier unlocked flow, so an upgraded
+     # station never stops the line; new installs get "login_required": true from
+     # deploy/config.example.json.
+     login_required: bool = False
+@@ -41,20 +66,76 @@ class StationConfig:
+     label_show_operator: bool = False
+     scale_stable_band_g: int = DEFAULT_STABLE_BAND_G
+ 
+     @property
+     def label_size(self) -> LabelSize:
+-        return LabelSize(self.label_width_mm, self.label_height_mm)
++        return LabelSize(
++            self.label_width_mm,
++            self.label_height_mm,
++            columns=self.label_columns,
++            column_pitch_mm=self.label_column_pitch_mm,
++            margin_left_mm=self.label_margin_left_mm,
++            fixed_row_width_mm=self.label_row_width_mm,
++            row_gap_mm=self.label_row_gap_mm,
++            density=self.label_density,
++            speed=self.label_speed,
++            direction=self.label_direction,
++        )
++
++    def _check_label_row(self) -> None:
++        for name, (low, high) in (
++            ("label_columns", LABEL_COLUMNS_RANGE),
++            ("label_density", LABEL_DENSITY_RANGE),
++            ("label_speed", LABEL_SPEED_RANGE),
++            ("label_direction", (0, 1)),
++        ):
++            value = getattr(self, name)
++            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
++                raise ValueError(f"{name} must be a whole number from {low} to {high}, got {value!r}")
++        for name, (low, high) in (
++            ("label_margin_left_mm", LABEL_MARGIN_RANGE_MM),
++            ("label_row_gap_mm", LABEL_ROW_GAP_RANGE_MM),
++            ("label_column_pitch_mm", (1, LABEL_ROW_WIDTH_MAX_MM)),
++            ("label_row_width_mm", (1, LABEL_ROW_WIDTH_MAX_MM)),
++            ("label_head_width_mm", LABEL_HEAD_WIDTH_RANGE_MM),
++        ):
++            value = getattr(self, name)
++            if value is None and name in ("label_column_pitch_mm", "label_row_width_mm"):
++                continue
++            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
++                raise ValueError(f"{name} must be a number of mm from {low} to {high}, got {value!r}")
++        size = self.label_size
++        if size.columns > 1 and size.pitch_mm < size.width_mm:
++            raise ValueError(
++                f"label_column_pitch_mm {size.pitch_mm:g} is less than the label width"
++                f" {size.width_mm} mm: the columns would overlap"
++            )
++        if size.cells_width_mm > size.row_width_mm or size.row_width_mm > LABEL_ROW_WIDTH_MAX_MM:
++            raise ValueError(
++                f"label_row_width_mm {size.row_width_mm:g} must hold the {size.columns} column(s)"
++                f" ({size.cells_width_mm:g} mm) and be at most {LABEL_ROW_WIDTH_MAX_MM} mm"
++            )
++        if size.row_width_mm > self.label_head_width_mm:
++            raise ValueError(
++                f"the label row is {size.row_width_mm:g} mm wide ({size.columns} x"
++                f" {size.width_mm} mm labels, pitch {size.pitch_mm:g} mm, margin"
++                f" {size.margin_left_mm:g} mm) but the print head is label_head_width_mm"
++                f" {self.label_head_width_mm:g} mm: the right side would not print. Set"
++                " label_head_width_mm to the printer's real printable width (manual or SELFTEST"
++                " page), or narrow the row (label_row_width_mm, label_column_pitch_mm,"
++                " label_margin_left_mm, label_columns)"
++            )
+ 
+     def __post_init__(self) -> None:
+         for name, (low, high) in (
+             ("label_width_mm", LABEL_WIDTH_RANGE_MM),
+             ("label_height_mm", LABEL_HEIGHT_RANGE_MM),
+         ):
+             value = getattr(self, name)
+             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                 raise ValueError(f"{name} must be a whole number of mm from {low} to {high}, got {value!r}")
++        self._check_label_row()
+         for name in ("reduce_motion", "login_required", "label_show_operator"):
+             if not isinstance(getattr(self, name), bool):
+                 raise ValueError(  # noqa: TRY004 - every config error is a ValueError
+                     f"{name} must be true or false, got {getattr(self, name)!r}"
+                 )
+@@ -88,10 +169,19 @@ class StationConfig:
+             api_secret=values["api_secret"],
+             db_path=Path(values["db_path"]),
+             scale_stale_after_s=values.get("scale_stale_after_s", DEFAULT_SCALE_STALE_AFTER_S),
+             label_width_mm=values.get("label_width_mm", DEFAULT_LABEL_WIDTH_MM),
+             label_height_mm=values.get("label_height_mm", DEFAULT_LABEL_HEIGHT_MM),
++            label_columns=values.get("label_columns", 1),
++            label_column_pitch_mm=values.get("label_column_pitch_mm"),
++            label_margin_left_mm=values.get("label_margin_left_mm", DEFAULT_MARGIN_LEFT_MM),
++            label_row_width_mm=values.get("label_row_width_mm"),
++            label_row_gap_mm=values.get("label_row_gap_mm", DEFAULT_ROW_GAP_MM),
++            label_density=values.get("label_density", DEFAULT_DENSITY),
++            label_speed=values.get("label_speed", DEFAULT_SPEED),
++            label_direction=values.get("label_direction", 0),
++            label_head_width_mm=values.get("label_head_width_mm", DEFAULT_LABEL_HEAD_WIDTH_MM),
+             reduce_motion=values.get("reduce_motion", False),
+             login_required=values.get("login_required", False),
+             auto_lock_minutes=values.get("auto_lock_minutes", DEFAULT_AUTO_LOCK_MINUTES),
+             label_show_operator=values.get("label_show_operator", False),
+             scale_stable_band_g=values.get("scale_stable_band_g", DEFAULT_STABLE_BAND_G),
+diff --git a/src/packstation/devices.py b/src/packstation/devices.py
+index 146e880..d164ce3 100644
+--- a/src/packstation/devices.py
++++ b/src/packstation/devices.py
+@@ -539,18 +539,18 @@ class BluetoothControl:
+             )
+         failure = trust_failure(self._run(["trust", address], 10).stdout, address)
+         if failure is not None:
+             raise ValueError(f"Paired {address} but could not trust it: {failure}")
+ 
+-    def disconnect(self, address: str) -> None:
++    def disconnect(self, address: str, timeout: float = 10) -> None:
+         """Drop the link to one device (BlueZ can leave one up that makes RFCOMM busy).
+ 
+         It never unpairs or removes the device.
+         """
+         if not BLUETOOTH_ADDRESS.fullmatch(address):
+             raise ValueError(f"{address!r} is not a Bluetooth address")
+-        self._run(["disconnect", address], 10)
++        self._run(["disconnect", address], timeout)
+ 
+     def _require_usable(self) -> None:
+         problem = self.problem()
+         if problem:
+             raise ValueError(f"{problem['reason']} - ask the installer to run: {problem['command']}")
+diff --git a/src/packstation/printing/label.py b/src/packstation/printing/label.py
+index 2ab8cbb..5d3cb2d 100644
+--- a/src/packstation/printing/label.py
++++ b/src/packstation/printing/label.py
+@@ -8,10 +8,17 @@ from datetime import datetime
+ 
+ DOTS_PER_INCH = 203
+ MM_PER_INCH = 25.4
+ DEFAULT_LABEL_WIDTH_MM = 100
+ DEFAULT_LABEL_HEIGHT_MM = 75
++DEFAULT_COLUMN_SPACING_MM = 2  # column pitch = label width + 2 mm unless configured
++DEFAULT_MARGIN_LEFT_MM = 1
++DEFAULT_ROW_GAP_MM = 3
++DEFAULT_DENSITY = 8
++DEFAULT_SPEED = 4
++COMPACT_BELOW_WIDTH_MM = 50  # the full layout was tested down to 50 x 30 mm
++COMPACT_BELOW_HEIGHT_MM = 30
+ FORBIDDEN_CHARACTERS = '^~"'
+ ELLIPSIS = "..."
+ QR_ALPHANUMERIC = re.compile(r"[0-9A-Z $%*+\-./:]*")
+ # Version: (modules, alphanumeric capacity, byte capacity) at error correction level Q,
+ # the strictest level either renderer uses, so the code never needs more modules than budgeted.
+@@ -25,23 +32,82 @@ def mm_to_dots(mm: float) -> int:
+     return math.ceil(mm * DOTS_PER_INCH / MM_PER_INCH - 1e-6)
+ 
+ 
+ @dataclass(frozen=True)
+ class LabelSize:
+-    """Label media size; the renderers work in dots."""
++    """Label media: one label (cell) and the row it sits in; the renderers work in dots.
++
++    A roll can carry several labels across (the Helett stock: 35 x 25 mm, three across). One
++    print is then the whole row: the printer's page is row_width_mm wide, and the same label is
++    drawn in every column at margin_left_mm + n * pitch_mm. With one column and no row width
++    set, the page is the label itself, as before (margin and pitch are not used).
++    """
+ 
+     width_mm: int = DEFAULT_LABEL_WIDTH_MM
+     height_mm: int = DEFAULT_LABEL_HEIGHT_MM
++    columns: int = 1
++    column_pitch_mm: float | None = None  # None: the label width + DEFAULT_COLUMN_SPACING_MM
++    margin_left_mm: float = DEFAULT_MARGIN_LEFT_MM
++    fixed_row_width_mm: float | None = None  # None: margins + columns, see row_width_mm
++    row_gap_mm: float = DEFAULT_ROW_GAP_MM
++    density: int = DEFAULT_DENSITY
++    speed: int = DEFAULT_SPEED
++    direction: int = 0  # TSPL DIRECTION: 0 or 1 (printed upside down relative to the feed)
+ 
+     @property
+     def width_dots(self) -> int:
+         return mm_to_dots(self.width_mm)
+ 
+     @property
+     def height_dots(self) -> int:
+         return mm_to_dots(self.height_mm)
+ 
++    @property
++    def is_single(self) -> bool:
++        """One label per print with the page the size of the label (no margin, no pitch)."""
++        return self.columns == 1 and self.fixed_row_width_mm is None
++
++    @property
++    def pitch_mm(self) -> float:
++        """Distance from one column's left edge to the next column's."""
++        if self.column_pitch_mm is None:
++            return self.width_mm + DEFAULT_COLUMN_SPACING_MM
++        return self.column_pitch_mm
++
++    @property
++    def cells_width_mm(self) -> float:
++        """From the page's left edge to the right edge of the last column."""
++        if self.is_single:
++            return self.width_mm
++        return self.margin_left_mm + (self.columns - 1) * self.pitch_mm + self.width_mm
++
++    @property
++    def row_width_mm(self) -> float:
++        """The printer page (TSPL SIZE width): set by hand, else the columns plus both margins."""
++        if self.fixed_row_width_mm is not None:
++            return self.fixed_row_width_mm
++        if self.is_single:
++            return self.width_mm
++        return self.cells_width_mm + self.margin_left_mm
++
++    @property
++    def row_width_dots(self) -> int:
++        return mm_to_dots(self.row_width_mm)
++
++    @property
++    def column_offsets_dots(self) -> list[int]:
++        """Left edge of each column on the page."""
++        if self.is_single:
++            return [0]
++        return [mm_to_dots(self.margin_left_mm + index * self.pitch_mm)
++                for index in range(self.columns)]
++
++    @property
++    def is_compact(self) -> bool:
++        """Too small for the full layout: QR code, code and the key figures only."""
++        return self.width_mm < COMPACT_BELOW_WIDTH_MM or self.height_mm < COMPACT_BELOW_HEIGHT_MM
++
+ 
+ DEFAULT_LABEL_SIZE = LabelSize()
+ 
+ 
+ @dataclass(frozen=True)
+@@ -289,5 +355,180 @@ def scaled_fonts(
+     return [
+         Font(token(name, scale), base_height * scale, base_width * scale)
+         for name, base_width, base_height in base
+         for scale in scales
+     ]
++
++
++COMPACT_MARGIN = 8  # 1 mm at 203 dpi: nothing is printed closer to a label's edge
++QR_QUIET_MODULES = 4  # blank modules the QR standard asks for on every side
++COMPACT_GAP = 4
++CODE_LINE_GAP = 2
++COMPACT_CODE_HEIGHT = 20  # the code in TSPL font 2 at most, so the item name still fits
++COMPACT_LINE_HEIGHTS = (24, 20, 20, 20, 20)  # quantity, packs, PARTIAL, weight, closed time
++COMPACT_NAME_HEIGHT = 20
++
++
++def layout_for(
++    content: LabelContent, size: LabelSize, fonts: Sequence[Font], compact_fonts: Sequence[Font]
++) -> LabelLayout:
++    """The full layout, or the compact one on a label smaller than 50 x 30 mm."""
++    if size.is_compact:
++        return compact_layout(content, size, compact_fonts)
++    return layout_label(content, size, fonts)
++
++
++def split_code(code: str, font: Font, width: int) -> list[str]:
++    """The code on one line, else in two halves split at the hyphen nearest the middle."""
++    if len(code) * font.char_width <= width:
++        return [code]
++    hyphens = [index + 1 for index, character in enumerate(code) if character == "-"]
++    split = min(hyphens or [len(code) // 2], key=lambda index: abs(index - len(code) / 2))
++    if max(split, len(code) - split) * font.char_width > width:
++        split = len(code) // 2
++    return [code[:split], code[split:]]
++
++
++def compact_code(
++    code: str, fonts: Sequence[Font], width: int, height: int
++) -> tuple[Font, list[str]] | None:
++    """The largest font (up to COMPACT_CODE_HEIGHT) that shows the whole code in one or two
++    lines within width x height; one line wins a tie. None when nothing fits."""
++    best = None
++    for font in sorted(fonts, key=font_height):
++        if font.height > COMPACT_CODE_HEIGHT:
++            continue
++        lines = split_code(code, font, width)
++        tall = len(lines) * font.height + (len(lines) - 1) * CODE_LINE_GAP
++        fits = max(len(line) for line in lines) * font.char_width <= width and tall <= height
++        if fits and (best is None or (font.height, -len(lines)) > (best[0].height, -len(best[1]))):
++            best = (font, lines)
++    return best
++
++
++def compact_layout(content: LabelContent, size: LabelSize, fonts: Sequence[Font]) -> LabelLayout:
++    """A small label (the Helett 35 x 25 mm stock): what matters, in priority order.
++
++    QR code of the carton code top left with its quiet zone; the carton code under it, whole
++    (one line, or two in a smaller font); beside the QR code the quantity, pack count,
++    PARTIAL, weight and closed time; the item name last, cut to the width. On 35 x 25 mm the
++    code, quantity, PARTIAL and weight stay at font 2 (20 dots) or larger: when the lines do
++    not fit, the closed time moves under the code and the pack count shrinks first, and the
++    item name is the first line left out. Only on smaller labels does everything shrink and
++    lines drop from the end. Nothing comes nearer than 1 mm to an edge.
++    """
++    width, height = size.width_dots, size.height_dots
++    margin = COMPACT_MARGIN
++    code = sanitize_text(content.carton_code)
++    modules = qr_modules(code)
++    code_width = width - 2 * margin
++    choice = None
++    for magnification in range(QR_MAX_MAGNIFICATION, QR_MIN_MAGNIFICATION - 1, -1):
++        quiet = QR_QUIET_MODULES * magnification
++        if (modules + 2 * QR_QUIET_MODULES) * magnification > width // 2 and magnification > (
++            QR_MIN_MAGNIFICATION
++        ):
++            continue
++        code_top = quiet + modules * magnification + quiet
++        placed = compact_code(code, fonts, code_width, height - margin - code_top)
++        if placed is not None:
++            choice = magnification, code_top, placed
++            break
++    if choice is None:
++        raise ValueError(f"label {size.width_mm} x {size.height_mm} mm is too small for {code}")
++    magnification, code_top, (code_font, code_lines) = choice
++    quiet = QR_QUIET_MODULES * magnification
++    qr = QrField(quiet, quiet, magnification, modules, code)
++
++    texts: list[TextField] = []
++    y = code_top
++    for line in code_lines:
++        texts.append(TextField(margin, y, code_font, line))
++        y += code_font.height + CODE_LINE_GAP
++    code_bottom = y - CODE_LINE_GAP
++
++    column_x = qr.x + qr.size + quiet
++    column_width = width - margin - column_x
++    column_bottom = code_top - COMPACT_GAP
++    smallest = min(fonts, key=font_height)
++    closed = f"{content.closed_at:%Y-%m-%d %H:%M}"
++    times = [closed] if len(closed) * smallest.char_width <= column_width else [
++        f"{content.closed_at:%Y-%m-%d}", f"{content.closed_at:%H:%M}"]
++    packs = f"{content.pack_count} pack{'' if content.pack_count == 1 else 's'}"
++    # (text, preferred height, smallest height allowed before anything is dropped)
++    figures = [[f"{content.quantity} pcs", 24, 20], [packs, 20, 12]]
++    figures += [["PARTIAL", 20, 20]] if content.is_partial else []
++    figures += [[format_weight(content.total_weight_g), 20, 20]]
++    time_lines = [[text, 12, 12] for text in times]
++    bottom_lines: list[list] = []
++    column = None
++    # First use the room under the code: the closed time moves there when it and the item name
++    # both fit. Then shrink in priority order: the pack count to font 1, then the quantity to
++    # font 2; last the closed time moves under the code anyway (the item name may then go).
++    room = height - margin - (code_bottom + COMPACT_GAP)
++    time_room = len(time_lines) * (smallest.height + COMPACT_GAP) + smallest.height
++    steps = ("move", 1, 0) if room >= time_room else (1, 0, "move")
++    for shrink in (None, *steps):
++        if shrink == "move" and time_lines:
++            bottom_lines, time_lines = time_lines, []
++        elif shrink is not None:
++            figures[shrink][1] = figures[shrink][2]
++        column = stack_lines(figures + time_lines, fonts, column_x, column_width, margin,
++                             column_bottom)
++        if column is not None:
++            break
++    dropped = column is None
++    if dropped:  # a label smaller than 35 x 25 mm: everything smaller, then drop the last lines
++        column = fit_column([line[0] for line in figures], fonts, column_x, column_width, margin,
++                            column_bottom)
++        bottom_lines = time_lines + bottom_lines
++    texts.extend(column)
++
++    y = code_bottom + COMPACT_GAP
++    for text, preferred, _smallest in bottom_lines:
++        font = largest_font(fonts, preferred, text, code_width)
++        if y + font.height > height - margin:
++            break
++        texts.append(TextField(margin, y, font, cut_to_width(text, code_width, font)))
++        y += font.height + COMPACT_GAP
++    else:
++        name = sanitize_text(content.item_name).strip()
++        if name and not dropped:  # the item name is the first thing left out
++            for cap in (COMPACT_NAME_HEIGHT, smallest.height):
++                font = largest_font(fonts, min(cap, height - margin - y), name, code_width)
++                if y + font.height <= height - margin:
++                    texts.append(TextField(margin, y, font, cut_to_width(name, code_width, font)))
++                    break
++    return LabelLayout(width, height, texts, qr)
++
++
++def stack_lines(
++    lines: list[list], fonts: Sequence[Font], x: int, width: int, top: int, bottom: int
++) -> list[TextField] | None:
++    """The lines stacked from top, each in the largest font up to its height that fits the
++    width; None when they do not fit above bottom or a line would fall below its smallest."""
++    placed, y = [], top
++    for text, preferred, smallest in lines:
++        font = largest_font(fonts, preferred, text, width)
++        if font.height < smallest or len(text) * font.char_width > width:
++            return None
++        placed.append(TextField(x, y, font, text))
++        y += font.height + COMPACT_GAP
++    return placed if y - COMPACT_GAP <= bottom else None
++
++
++def fit_column(
++    entries: list[str], fonts: Sequence[Font], x: int, width: int, top: int, bottom: int
++) -> list[TextField]:
++    """Stack the lines from top; make them smaller, then drop the last ones, until they fit."""
++    while entries:
++        for limit in (99, 20, 12):
++            placed, y = [], top
++            for index, text in enumerate(entries):
++                cap = min(COMPACT_LINE_HEIGHTS[min(index, len(COMPACT_LINE_HEIGHTS) - 1)], limit)
++                font = largest_font(fonts, cap, text, width)
++                placed.append(TextField(x, y, font, cut_to_width(text, width, font)))
++                y += font.height + COMPACT_GAP
++            if y - COMPACT_GAP <= bottom:
++                return placed
++        entries = entries[:-1]
++    return []
+diff --git a/src/packstation/printing/preview.py b/src/packstation/printing/preview.py
+new file mode 100644
+index 0000000..e58d81b
+--- /dev/null
++++ b/src/packstation/printing/preview.py
+@@ -0,0 +1,244 @@
++"""A 203 dpi bitmap of what a TSPL program prints, for checking a layout without a printer.
++
++The TSPL program itself is read back (SIZE, TEXT, QRCODE), so the preview shows the exact
++coordinates sent to the printer. Text is drawn as a monospace font stretched to the printer
++font's cell (8 x 12 dots for font 1 and so on); the QR code is encoded here the same way the
++layout budgets it (level Q, alphanumeric or byte mode), module for module. Label cells are
++outlined in grey. Used by deploy/label_preview.py and the tests; never by the station.
++"""
++
++import re
++
++from packstation.printing.label import QR_ALPHANUMERIC, mm_to_dots
++
++TSPL_FONT_CELLS = {"1": (8, 12), "2": (12, 20), "3": (16, 24), "4": (24, 32), "5": (32, 48)}
++SIZE = re.compile(r"^SIZE ([\d.]+) mm,([\d.]+) mm$")
++TEXT = re.compile(r'^TEXT (\d+),(\d+),"(\d)",0,(\d+),(\d+),"([^"]*)"$')
++QRCODE = re.compile(r'^QRCODE (\d+),(\d+),Q,(\d+),A,0,M2,S7,"([^"]*)"$')
++
++# --- QR code, model 2, error correction level Q, versions 1 to 6 ---------------------------
++
++ALPHANUMERIC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
++ECC_PER_BLOCK_Q = (0, 13, 22, 18, 26, 18, 24)
++BLOCKS_Q = (0, 1, 1, 2, 2, 4, 4)
++FORMAT_BITS_Q = 3
++MASK = 7
++
++
++def _raw_modules(version: int) -> int:
++    result = (16 * version + 128) * version + 64
++    if version >= 2:
++        aligns = version // 7 + 2
++        result -= (25 * aligns - 10) * aligns - 55
++    return result
++
++
++def _data_codewords(version: int) -> int:
++    return _raw_modules(version) // 8 - ECC_PER_BLOCK_Q[version] * BLOCKS_Q[version]
++
++
++def _segment_bits(data: str) -> list[int]:
++    bits: list[int] = []
++
++    def put(value: int, length: int) -> None:
++        bits.extend((value >> shift) & 1 for shift in reversed(range(length)))
++
++    if QR_ALPHANUMERIC.fullmatch(data):
++        put(0b0010, 4)
++        put(len(data), 9)
++        for index in range(0, len(data) - 1, 2):
++            put(ALPHANUMERIC.index(data[index]) * 45 + ALPHANUMERIC.index(data[index + 1]), 11)
++        if len(data) % 2:
++            put(ALPHANUMERIC.index(data[-1]), 6)
++    else:
++        raw = data.encode("utf-8")
++        put(0b0100, 4)
++        put(len(raw), 8)
++        for byte in raw:
++            put(byte, 8)
++    return bits
++
++
++def _gf_multiply(x: int, y: int) -> int:
++    z = 0
++    for shift in reversed(range(8)):
++        z = (z << 1) ^ ((z >> 7) * 0x11D)
++        z ^= ((y >> shift) & 1) * x
++    return z
++
++
++def _rs_divisor(degree: int) -> list[int]:
++    result = [0] * (degree - 1) + [1]
++    root = 1
++    for _ in range(degree):
++        for index in range(degree):
++            result[index] = _gf_multiply(result[index], root)
++            if index + 1 < degree:
++                result[index] ^= result[index + 1]
++        root = _gf_multiply(root, 0x02)
++    return result
++
++
++def _rs_remainder(data: list[int], divisor: list[int]) -> list[int]:
++    result = [0] * len(divisor)
++    for byte in data:
++        factor = byte ^ result.pop(0)
++        result.append(0)
++        for index, coefficient in enumerate(divisor):
++            result[index] ^= _gf_multiply(coefficient, factor)
++    return result
++
++
++def _codewords(data: str) -> tuple[int, list[int]]:
++    bits = _segment_bits(data)
++    version = next(
++        (v for v in range(1, len(BLOCKS_Q)) if len(bits) <= _data_codewords(v) * 8), None
++    )
++    if version is None:
++        raise ValueError(f"too long for the preview QR code: {data!r}")
++    capacity = _data_codewords(version) * 8
++    bits += [0] * min(4, capacity - len(bits))
++    bits += [0] * (-len(bits) % 8)
++    words = [int("".join(map(str, bits[i : i + 8])), 2) for i in range(0, len(bits), 8)]
++    pad = 0xEC
++    while len(words) < capacity // 8:
++        words.append(pad)
++        pad ^= 0xEC ^ 0x11
++    blocks_count, ecc_length = BLOCKS_Q[version], ECC_PER_BLOCK_Q[version]
++    raw_words = _raw_modules(version) // 8
++    short_blocks = blocks_count - raw_words % blocks_count
++    short_length = raw_words // blocks_count
++    divisor = _rs_divisor(ecc_length)
++    blocks, start = [], 0
++    for index in range(blocks_count):
++        length = short_length - ecc_length + (0 if index < short_blocks else 1)
++        block = words[start : start + length]
++        start += length
++        ecc = _rs_remainder(block, divisor)
++        if index < short_blocks:
++            block.append(0)
++        blocks.append(block + ecc)
++    result = []
++    for position in range(len(blocks[0])):
++        for index, block in enumerate(blocks):
++            if position != short_length - ecc_length or index >= short_blocks:
++                result.append(block[position])
++    return version, result
++
++
++def qr_matrix(data: str) -> list[list[bool]]:
++    """The QR symbol for the data as rows of dark (True) modules, without the quiet zone."""
++    version, words = _codewords(data)
++    size = version * 4 + 17
++    dark = [[False] * size for _ in range(size)]
++    fixed = [[False] * size for _ in range(size)]
++
++    def put(x: int, y: int, value: bool) -> None:
++        dark[y][x] = value
++        fixed[y][x] = True
++
++    for index in range(size):
++        put(6, index, index % 2 == 0)
++        put(index, 6, index % 2 == 0)
++    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):
++        for dy in range(-4, 5):
++            for dx in range(-4, 5):
++                if 0 <= cx + dx < size and 0 <= cy + dy < size:
++                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) not in (2, 4))
++    if version >= 2:
++        for cx, cy in ((size - 7, size - 7),):  # versions 2-6 have one alignment pattern
++            for dy in range(-2, 3):
++                for dx in range(-2, 3):
++                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
++    _format_bits(put, size)
++    bit = 0
++    for right in range(size - 1, 0, -2):
++        if right <= 6:
++            right -= 1
++        for vertical in range(size):
++            for column in range(2):
++                x = right - column
++                y = size - 1 - vertical if (right + 1) & 2 == 0 else vertical
++                if not fixed[y][x] and bit < len(words) * 8:
++                    dark[y][x] = bool((words[bit >> 3] >> (7 - (bit & 7))) & 1)
++                    bit += 1
++    for y in range(size):
++        for x in range(size):
++            if not fixed[y][x] and ((x + y) % 2 + x * y % 3) % 2 == 0:  # mask 7
++                dark[y][x] = not dark[y][x]
++    _format_bits(put, size)
++    return dark
++
++
++def _format_bits(put, size: int) -> None:
++    data = FORMAT_BITS_Q << 3 | MASK
++    remainder = data
++    for _ in range(10):
++        remainder = (remainder << 1) ^ ((remainder >> 9) * 0x537)
++    bits = (data << 10 | remainder) ^ 0x5412
++
++    def bit(index: int) -> bool:
++        return (bits >> index) & 1 != 0
++
++    for index in range(6):
++        put(8, index, bit(index))
++    put(8, 7, bit(6))
++    put(8, 8, bit(7))
++    put(7, 8, bit(8))
++    for index in range(9, 15):
++        put(14 - index, 8, bit(index))
++    for index in range(8):
++        put(size - 1 - index, 8, bit(index))
++    for index in range(8, 15):
++        put(8, size - 15 + index, bit(index))
++    put(8, size - 8, True)
++
++
++# --- bitmap ---------------------------------------------------------------------------------
++
++
++def row_image(program: bytes, cells: list[tuple[int, int]] | None = None):
++    """The printed row of a TSPL program as a QImage at 203 dpi (one pixel per dot).
++
++    cells: (left, width) in dots of each label to outline in grey; needs a QGuiApplication.
++    """
++    from PySide6.QtCore import QRectF, Qt
++    from PySide6.QtGui import QColor, QFont, QImage, QPainter
++
++    lines = program.decode("ascii").split("\r\n")
++    width_mm, height_mm = next(map(float, m.groups()) for m in map(SIZE.match, lines) if m)
++    image = QImage(mm_to_dots(width_mm), mm_to_dots(height_mm), QImage.Format.Format_RGB32)
++    image.fill(QColor("white"))
++    painter = QPainter(image)
++    painter.setPen(QColor(200, 200, 200))
++    for left, width in cells or []:
++        painter.drawRect(left, 0, width - 1, image.height() - 1)
++    font = QFont("Menlo")
++    font.setStyleHint(QFont.StyleHint.Monospace)
++    font.setBold(True)
++    for line in lines:
++        if match := TEXT.match(line):
++            x, y, name, sx, sy, text = match.groups()
++            cell_w, cell_h = TSPL_FONT_CELLS[name]
++            cell_w, cell_h = cell_w * int(sx), cell_h * int(sy)
++            font.setPixelSize(cell_h)
++            painter.setFont(font)
++            painter.setPen(QColor("black"))
++            natural = painter.fontMetrics().horizontalAdvance("M") or 1
++            painter.save()
++            painter.translate(int(x), int(y))
++            painter.scale(cell_w / natural, 1)
++            for index, character in enumerate(text):
++                painter.drawText(QRectF(index * natural, 0, natural, cell_h),
++                                 Qt.AlignmentFlag.AlignCenter, character)
++            painter.restore()
++        elif match := QRCODE.match(line):
++            x, y, magnification, data = match.groups()
++            step = int(magnification)
++            for row, modules in enumerate(qr_matrix(data)):
++                for column, is_dark in enumerate(modules):
++                    if is_dark:
++                        painter.fillRect(int(x) + column * step, int(y) + row * step, step, step,
++                                         QColor("black"))
++    painter.end()
++    return image
+diff --git a/src/packstation/printing/transport.py b/src/packstation/printing/transport.py
+index f4fd5df..213a7b1 100644
+--- a/src/packstation/printing/transport.py
++++ b/src/packstation/printing/transport.py
+@@ -1,14 +1,19 @@
++import contextlib
++import errno
++import logging
+ import os
+ import select
+ import socket
+ import time
+ from collections.abc import Callable
+ from typing import Protocol
+ 
+ import serial
+ 
++LOGGER = logging.getLogger(__name__)
++
+ 
+ class PrinterError(Exception):
+     """The printer could not be reached or rejected the data."""
+ 
+ 
+@@ -100,33 +105,163 @@ def rfcomm_socket() -> socket.socket:
+     if family is None:
+         raise OSError("Bluetooth sockets are not available on this system")
+     return socket.socket(family, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+ 
+ 
++BUSY_RETRIES = 2
++RELEASE_TIMEOUT_SECONDS = 5.0
++STATUS_WAIT_SECONDS = 2.0
++NOT_FOUND_ERRNOS = frozenset({errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ETIMEDOUT,
++                              errno.ENOENT, errno.ECONNRESET})
++# TSPL status byte (ESC ! ?): bits that stop a label. 0x08 (no ribbon) is ignored on purpose:
++# a direct thermal printer has none; 0x20 means printing, which is fine.
++# 0x40 is not in the base TSPL table (model specific), hence the guess.
++STATUS_FAULTS = ((0x01, "head open"), (0x02, "paper jam"), (0x04, "out of paper"),
++                 (0x10, "paused"), (0x40, "printer error 0x40 (cover open?)"),
++                 (0x80, "printer error"))
++STATUS_HINTS = ((0x01, "close the print head"),
++                (0x06, "reseat the roll, press feed or calibrate (check label_row_gap_mm)"),
++                (0x10, "press the feed button"), (0xC0, "switch the printer off and on"))
++
++
++def release_bluetooth_link(address: str, timeout: float) -> None:
++    """Drop BlueZ's own link to the device ('bluetoothctl disconnect <address>'); never unpairs."""
++    from packstation.devices import BluetoothControl
++
++    BluetoothControl().disconnect(address, timeout)
++
++
++def status_faults(status: int) -> list[str]:
++    return [reason for bit, reason in STATUS_FAULTS if status & bit]
++
++
++def status_message(status: int) -> str:
++    """'Printer reports: paper jam, out of paper (status 06) - reseat the roll, ..., then Retry'."""
++    hints = [hint for bits, hint in STATUS_HINTS if status & bits]
++    return (f"Printer reports: {', '.join(status_faults(status))} (status {status:02x})"
++            f" - {'; '.join(hints)}, then Retry")
++
++
+ class BluetoothPrinter:
+-    """Sends the label over a Bluetooth serial connection to a paired printer."""
++    """Sends the label over a Bluetooth serial (RFCOMM) connection to a paired printer.
++
++    Each label opens its own connection, so a printer that was switched off and on is simply
++    found again by the next label. BlueZ can leave a link up (after pairing, or after the
++    printer went away) that makes connect() fail with EBUSY: the link is then released with
++    'bluetoothctl disconnect <address>' and the connection tried again (twice at most).
++    With status_query (TSPL: ESC ! ?) the printer is asked for its status before the label,
++    so "out of paper" or "head open" is reported instead of a silent loss, and again after it,
++    which also makes sure every byte has reached the printer before the connection closes.
++    The whole send, retries included, gives up after 2 x timeout_seconds: the station's print
++    deadline.
++    """
+ 
+     def __init__(
+         self,
+         address: str,
+         channel: int = RFCOMM_CHANNEL,
+         timeout_seconds: float = 5.0,
+         socket_factory: Callable[[], socket.socket] = rfcomm_socket,
++        release_link: Callable[[str, float], None] = release_bluetooth_link,
++        status_query: bytes | None = None,
++        clock: Callable[[], float] = time.monotonic,
+     ):
+         self.address = address
+         self.channel = channel
+         self.timeout_seconds = timeout_seconds
++        self.status_query = status_query
+         self._socket_factory = socket_factory
++        self._release_link = release_link
++        self._clock = clock
+ 
+     def send(self, data: bytes) -> None:
++        deadline = self._clock() + 2 * self.timeout_seconds
++        for attempt in range(BUSY_RETRIES + 1):
++            remaining = deadline - self._clock()
++            if remaining <= 0:
++                raise PrinterError(
++                    f"Bluetooth printer {self.address} did not take the label within"
++                    f" {2 * self.timeout_seconds:g} s"
++                )
++            try:
++                self._send_once(data, deadline)
++                return
++            except OSError as error:
++                if error.errno == errno.EBUSY:
++                    if attempt < BUSY_RETRIES:
++                        self._release(deadline)
++                        continue
++                    raise PrinterError(
++                        f"Bluetooth link to the printer {self.address} stays busy ({error})."
++                        " Run: bluetoothctl power off; bluetoothctl power on"
++                    ) from error
++                if error.errno == errno.ECONNREFUSED:
++                    raise PrinterError(
++                        f"Bluetooth printer {self.address} refused the connection on channel"
++                        f" {self.channel} ({error}) - check printer_channel, and that this is"
++                        " the classic address, not the '-LE' one"
++                    ) from error
++                if isinstance(error, TimeoutError) or error.errno in NOT_FOUND_ERRNOS:
++                    raise PrinterError(
++                        f"Bluetooth printer {self.address} not found - is it switched on and"
++                        f" in range? ({error or 'timed out'})"
++                    ) from error
++                raise PrinterError(
++                    f"Cannot send to Bluetooth printer {self.address}: {error}"
++                ) from error
++
++    def _send_once(self, data: bytes, deadline: float) -> None:
++        with self._socket_factory() as connection:
++            connection.settimeout(self._left(deadline, self.timeout_seconds))
++            connection.connect((self.address, self.channel))
++            answered = True
++            if self.status_query is not None:
++                status = self._query_status(connection, deadline)
++                if status == b"":
++                    raise OSError(errno.ECONNRESET, "the printer closed the connection")
++                answered = status is not None
++                if status and status_faults(status[0]):
++                    raise PrinterError(status_message(status[0]))
++            connection.settimeout(self._left(deadline, self.timeout_seconds))
++            connection.sendall(data)
++            if self.status_query is not None:
++                if not answered:
++                    self._drain(connection)  # a late answer to the first query
++                status = self._query_status(connection, deadline)
++                if not status:
++                    LOGGER.warning("Bluetooth printer %s: no status after the label (%s);"
++                                   " counted as sent", self.address,
++                                   "closed" if status == b"" else "no answer")
++                elif status_faults(status[0]):
++                    raise PrinterError(
++                        f"{status_message(status[0])}. The row may have printed partly: check"
++                        " the labels before Retry, or skip the label"
++                    )
++
++    def _query_status(self, connection: socket.socket, deadline: float) -> bytes | None:
++        """The status byte, b"" if the printer closed the connection, None if no answer."""
++        connection.sendall(self.status_query)
++        connection.settimeout(self._left(deadline, STATUS_WAIT_SECONDS))
+         try:
+-            with self._socket_factory() as connection:
+-                connection.settimeout(self.timeout_seconds)
+-                connection.connect((self.address, self.channel))
+-                connection.sendall(data)
+-        except OSError as error:
+-            raise PrinterError(f"Cannot send to Bluetooth printer {self.address}: {error}") from error
++            return connection.recv(1)
++        except TimeoutError:
++            return None  # some firmware does not answer; the label is sent all the same
++
++    def _drain(self, connection: socket.socket) -> None:
++        connection.settimeout(0.05)
++        with contextlib.suppress(TimeoutError):
++            while connection.recv(64):
++                pass
++
++    def _left(self, deadline: float, limit: float) -> float:
++        return max(0.05, min(limit, deadline - self._clock()))
++
++    def _release(self, deadline: float) -> None:
++        try:
++            self._release_link(self.address, self._left(deadline, RELEASE_TIMEOUT_SECONDS))
++        except Exception as error:  # noqa: BLE001 - the retry says whether it helped
++            LOGGER.warning("Could not release the Bluetooth link to %s: %s", self.address, error)
+ 
+ 
+ class UnconfiguredPrinter:
+     """Stands in until a printer is chosen in the Devices dialog."""
+ 
+diff --git a/src/packstation/printing/tspl.py b/src/packstation/printing/tspl.py
+index 038e4ad..1a1ee19 100644
+--- a/src/packstation/printing/tspl.py
++++ b/src/packstation/printing/tspl.py
+@@ -1,29 +1,51 @@
+ from packstation.printing.label import (
+     DEFAULT_LABEL_SIZE,
+     LabelContent,
+     LabelLayout,
+     LabelSize,
+-    layout_label,
++    layout_for,
+     scaled_fonts,
+ )
+ 
+ # Built-in bitmap fonts (name, width, height in dots) at whole-number magnifications.
+ TSPL_FONTS = scaled_fonts(
+     (("2", 12, 20), ("3", 16, 24)), range(1, 7), lambda name, scale: f'"{name}",0,{scale},{scale}'
+ )
++# Small labels: fonts 1 to 4 at their own size (font 1 is 8 x 12 dots).
++TSPL_COMPACT_FONTS = scaled_fonts(
++    (("1", 8, 12), ("2", 12, 20), ("3", 16, 24), ("4", 24, 32)),
++    range(1, 2),
++    lambda name, scale: f'"{name}",0,{scale},{scale}',
++)
++# ESC ! ? : the printer answers one status byte at once (0 = ready), even while it prints.
++TSPL_STATUS_QUERY = b"\x1b!?"
+ 
+ 
+ def tspl_layout(content: LabelContent, size: LabelSize) -> LabelLayout:
+-    return layout_label(content, size, TSPL_FONTS)
++    return layout_for(content, size, TSPL_FONTS, TSPL_COMPACT_FONTS)
+ 
+ 
+ def render_tspl(content: LabelContent, size: LabelSize = DEFAULT_LABEL_SIZE) -> bytes:
+-    """TSPL program for the configured label at 203 DPI; non-ASCII characters print as ?."""
++    """TSPL program for one print at 203 DPI; non-ASCII characters print as ?.
++
++    One print is one row of the roll: with several labels across, the same label is drawn in
++    every column and the row is printed once.
++    """
+     layout = tspl_layout(content, size)
+-    commands = [f"SIZE {size.width_mm} mm,{size.height_mm} mm", "GAP 0,0", "DIRECTION 0", "CLS"]
+-    for field in layout.texts:
+-        commands.append(f'TEXT {field.x},{field.y},{field.font.token},"{field.text}"')
+-    qr = layout.qr
+-    commands.append(f'QRCODE {qr.x},{qr.y},Q,{qr.magnification},A,0,M2,S7,"{qr.data}"')
+-    commands.append("PRINT 1")
++    commands = [
++        f"SIZE {size.row_width_mm:g} mm,{size.height_mm:g} mm",
++        f"GAP {size.row_gap_mm:g} mm,0 mm",
++        f"DENSITY {size.density}",
++        f"SPEED {size.speed}",
++        f"DIRECTION {size.direction}",
++        "CLS",
++    ]
++    for offset in size.column_offsets_dots:
++        for field in layout.texts:
++            commands.append(f'TEXT {offset + field.x},{field.y},{field.font.token},"{field.text}"')
++        qr = layout.qr
++        commands.append(
++            f'QRCODE {offset + qr.x},{qr.y},Q,{qr.magnification},A,0,M2,S7,"{qr.data}"'
++        )
++    commands.append("PRINT 1,1")
+     return ("\r\n".join(commands) + "\r\n").encode("ascii", errors="replace")
+diff --git a/src/packstation/printing/zpl.py b/src/packstation/printing/zpl.py
+index 226030a..484e4b2 100644
+--- a/src/packstation/printing/zpl.py
++++ b/src/packstation/printing/zpl.py
+@@ -2,26 +2,28 @@ from packstation.printing.label import (
+     DEFAULT_LABEL_SIZE,
+     Font,
+     LabelContent,
+     LabelLayout,
+     LabelSize,
+-    layout_label,
++    layout_for,
+ )
+ 
+ # Font 0 is scalable; its widest capitals and digits advance about 0.6 of the height.
+ ZPL_FONTS = [Font(f"^A0N,{height}", height, -(-height * 3 // 5)) for height in range(16, 161, 2)]
++ZPL_COMPACT_FONTS = [Font(f"^A0N,{height}", height, -(-height * 3 // 5)) for height in range(12, 41, 2)]
+ 
+ 
+ def zpl_layout(content: LabelContent, size: LabelSize) -> LabelLayout:
+-    return layout_label(content, size, ZPL_FONTS)
++    return layout_for(content, size, ZPL_FONTS, ZPL_COMPACT_FONTS)
+ 
+ 
+ def render_zpl(content: LabelContent, size: LabelSize = DEFAULT_LABEL_SIZE) -> bytes:
+-    """ZPL program for the configured label at 203 DPI; non-ASCII characters print as ?."""
++    """ZPL program for one print (a row of labels) at 203 DPI; non-ASCII characters print as ?."""
+     layout = zpl_layout(content, size)
+-    parts = ["^XA", f"^PW{layout.width}", f"^LL{layout.height}"]
+-    for field in layout.texts:
+-        parts.append(f"{field.font.token}^FO{field.x},{field.y}^FD{field.text}^FS")
+-    qr = layout.qr
+-    parts.append(f"^FO{qr.x},{qr.y}^BQN,2,{qr.magnification}^FDQA,{qr.data}^FS")
++    parts = ["^XA", f"^PW{size.row_width_dots}", f"^LL{layout.height}"]
++    for offset in size.column_offsets_dots:
++        for field in layout.texts:
++            parts.append(f"{field.font.token}^FO{offset + field.x},{field.y}^FD{field.text}^FS")
++        qr = layout.qr
++        parts.append(f"^FO{offset + qr.x},{qr.y}^BQN,2,{qr.magnification}^FDQA,{qr.data}^FS")
+     parts.append("^XZ")
+     return "".join(parts).encode("ascii", errors="replace")
+diff --git a/src/packstation/service.py b/src/packstation/service.py
+index 154d412..832347a 100644
+--- a/src/packstation/service.py
++++ b/src/packstation/service.py
+@@ -15,10 +15,11 @@ import threading
+ import time
+ import uuid
+ from collections.abc import Callable
+ from dataclasses import asdict, dataclass, field, fields, replace
+ from datetime import UTC, datetime
++from importlib.metadata import PackageNotFoundError, version
+ 
+ from packstation.config import StationConfig
+ from packstation.devices import (
+     KINDS,
+     PRINTER,
+@@ -79,10 +80,21 @@ LABEL_NOT_SENT = "The label could not be sent"
+ LABEL_NOT_RECORDED = "The label print could not be recorded"
+ PRINT_DEADLINE_S = 15.0  # a printer without its own write deadline
+ CounterFactory = Callable[[float, float, int], PackCounter]
+ 
+ 
++def installed_version() -> str | None:
++    """The version of the installed packstation package, if it is installed."""
++    try:
++        return version("packstation")
++    except PackageNotFoundError:
++        return None
++
++
++SOFTWARE_VERSION = installed_version()
++
++
+ def default_counter_factory(
+     target_g: float, tolerance_g: float, packs_per_carton: int
+ ) -> PackCounter:
+     return PackCounter(round(target_g), round(tolerance_g), packs_per_carton)
+ 
+@@ -695,10 +707,28 @@ class StationService:
+         carton = self._open
+         if carton is None or carton.operator_id is None:
+             return None
+         return {"id": carton.operator_id, "name": carton.operator_name or carton.operator_id}
+ 
++    # --- telemetry -----------------------------------------------------------------------------
++
++    def telemetry(self) -> dict:
++        """The sync backlog, device states and software version, for the ERP's Station Health.
++
++        Read from the last polled state without the service lock, so the sync thread never
++        waits for weighing. Only the state words of the Devices screen leave the station: no
++        port, reason or operator. A state not polled yet is left out.
++        """
++        state = self._last_state
++        telemetry = {"sync_pending": self._store.count_unsynced()}
++        for entry in state.devices if state else []:
++            if entry.get("device") in (SCALE, PRINTER) and entry.get("state"):
++                telemetry[f"{entry['device']}_state"] = entry["state"]
++        if SOFTWARE_VERSION:
++            telemetry["software_version"] = SOFTWARE_VERSION
++        return telemetry
++
+     # --- devices -------------------------------------------------------------------------------
+ 
+     def device_overview(self) -> dict:
+         """Status of both devices, the ports that could be chosen and whether Bluetooth works."""
+         with self._lock:
+diff --git a/src/packstation/sync.py b/src/packstation/sync.py
+index 3aa7fe0..674e3b0 100644
+--- a/src/packstation/sync.py
++++ b/src/packstation/sync.py
+@@ -23,10 +23,13 @@ EXCERPT_LIMIT = 200
+ AUTH_STATUSES = (401, 403)
+ TRANSIENT_STATUSES = (404, 408, 425, 429)
+ SYNCED, STOP, QUARANTINED, MISSING = "synced", "stop", "quarantined", "missing"
+ METHOD_PATH = "/api/method/ob_packstation.api."
+ DESCRIPTION_LIMIT = 300
++# Telemetry sent with each config pull for the ERP's Station Health; nothing else leaves.
++TELEMETRY_TEXT_FIELDS = ("scale_state", "printer_state", "software_version")
++TELEMETRY_TEXT_LIMIT = 64
+ CREDENTIAL_PATTERN = re.compile(
+     r"(?i)(?:authorization\s*[:=]\s*)?token\s+\S+|authorization\s*[:=]\s*\S+"
+ )
+ 
+ 
+@@ -52,10 +55,11 @@ class SyncWorker:
+         store: CartonStore,
+         config: StationConfig,
+         session: requests.Session | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], object] | None = None,
++        telemetry: Callable[[], dict] | None = None,
+     ):
+         self._store = store
+         self._config = config
+         self._session = session or requests.Session()
+         self._stop = threading.Event()
+@@ -66,10 +70,11 @@ class SyncWorker:
+         self.retry_delay_s = 0
+         self.config_retry_delay_s = 0
+         self.last_attempt_succeeded: bool | None = None
+         self._label_taken: str | None = None
+         self._label_endpoint_missing = False
++        self._telemetry = telemetry
+ 
+     def push_pending(self) -> int:
+         """Send unsynced cartons oldest first, then later reprints; stop at a transient failure."""
+         synced = 0
+         for carton in self._store.unsynced_cartons():
+@@ -186,11 +191,11 @@ class SyncWorker:
+         return self.pull_config() is not None
+ 
+     def _pull_config(self) -> ItemConfig | None:
+         """The item config, then (when the ERP answered at all) the operator list."""
+         try:
+-            reply = self._request("get", "get_station_config", None)
++            reply = self._request("get", "get_station_config", None, self._telemetry_query())
+         except requests.RequestException as error:
+             LOGGER.warning("Config pull failed: %s", self._describe(error))
+             self.config_retry_delay_s = next_delay(self.config_retry_delay_s)
+             self.last_attempt_succeeded = False
+             return None
+@@ -212,10 +217,24 @@ class SyncWorker:
+         self._store.save_item_config(vars(item_config))
+         self._store.save_item_list([vars(item) for item in items])
+         self._store.mark_config_pulled()
+         return item_config
+ 
++    def _telemetry_query(self) -> dict:
++        """The station's telemetry as query values of the config pull; none when it fails.
++
++        An ERP app older than telemetry ignores the values (Frappe passes a whitelisted method
++        only the arguments it names), so the pull works against either app.
++        """
++        if self._telemetry is None:
++            return {}
++        try:
++            return telemetry_query(self._telemetry())
++        except Exception as error:  # noqa: BLE001 - telemetry must never stop the pull
++            LOGGER.warning("Telemetry not sent: %s", type(error).__name__)
++            return {}
++
+     def _pull_operators(self) -> None:
+         """Cache the operators allowed at this station; any failure keeps the cached list.
+ 
+         An ERP app without get_station_operators (older than operator login) is not an error
+         worth more than a log line: logins then use the cache, or none is possible yet.
+@@ -298,20 +317,39 @@ class SyncWorker:
+         return STOP
+ 
+     def _describe(self, error: Exception) -> str:
+         return describe(error, (self._config.api_key, self._config.api_secret))
+ 
+-    def _request(self, verb: str, method: str, body: dict | None):
++    def _request(self, verb: str, method: str, body: dict | None, query: dict | None = None):
+         send = getattr(self._session, verb)
+         return send(
+             self._config.erp_url.rstrip("/") + METHOD_PATH + method,
+             headers={"Authorization": f"token {self._config.api_key}:{self._config.api_secret}"},
+             timeout=REQUEST_TIMEOUT_S,
+             **({"json": body} if body is not None else {}),
++            **({"params": query} if query else {}),
+         )
+ 
+ 
++def telemetry_query(values: dict) -> dict:
++    """Only the known telemetry: a whole backlog from 0, and texts cut to their cap.
++
++    Anything else (another key, a wrong type, an empty text) is left out.
++    """
++    if not isinstance(values, dict):
++        return {}
++    query = {}
++    pending = values.get("sync_pending")
++    if isinstance(pending, int) and not isinstance(pending, bool) and pending >= 0:
++        query["sync_pending"] = pending
++    for key in TELEMETRY_TEXT_FIELDS:
++        text = values.get(key)
++        if isinstance(text, str) and text.strip():
++            query[key] = text.strip()[:TELEMETRY_TEXT_LIMIT]
++    return query
++
++
+ def parse_station_config(reply) -> tuple[ItemConfig, list[ItemConfig]]:
+     """The default item and every item the station may pack (the default first).
+ 
+     Any shape problem raises ValueError/KeyError/TypeError.
+     An invalid default refuses the whole reply (InvalidMasterData); an invalid or repeated
+diff --git a/tests/test_config.py b/tests/test_config.py
+index fbf9ca5..e662577 100644
+--- a/tests/test_config.py
++++ b/tests/test_config.py
+@@ -39,11 +39,11 @@ def test_label_size_can_be_configured(tmp_path):
+     assert (config.label_size.width_dots, config.label_size.height_dots) == (816, 1215)
+ 
+ 
+ @pytest.mark.parametrize(
+     "extra",
+-    [{"label_width_mm": 0}, {"label_width_mm": 49}, {"label_width_mm": 121}, {"label_height_mm": 29},
++    [{"label_width_mm": 0}, {"label_width_mm": 24}, {"label_width_mm": 121}, {"label_height_mm": 19},
+      {"label_height_mm": 301}, {"label_width_mm": 100.5}, {"label_height_mm": "75"},
+      {"label_width_mm": True}],
+ )
+ def test_label_size_must_be_whole_mm_within_the_printer_range(tmp_path, extra):
+     with pytest.raises(ValueError, match="label_"):
+diff --git a/tests/test_label_rows.py b/tests/test_label_rows.py
+new file mode 100644
+index 0000000..5217ac9
+--- /dev/null
++++ b/tests/test_label_rows.py
+@@ -0,0 +1,586 @@
++"""Task 13: multi-column label rows (35 x 25 mm, three across), the compact layout, the row
++preview and the Helett H30C Pro Bluetooth transport."""
++
++import errno
++import itertools
++import json
++import re
++from datetime import datetime
++
++import pytest
++
++from packstation.config import StationConfig
++from packstation.printing.label import LabelContent, LabelSize, qr_modules
++from packstation.printing.preview import qr_matrix, row_image
++from packstation.printing.transport import BluetoothPrinter, PrinterError
++from packstation.printing.tspl import TSPL_COMPACT_FONTS, TSPL_FONTS, render_tspl
++from packstation.printing.zpl import ZPL_COMPACT_FONTS, render_zpl
++
++MAC = "DC:1D:30:0E:A2:92"
++CODE_14 = "S01-HAFATQD7YM"
++CODE_24 = "S01-ABCDEFGHJKLMNPQRSTUV"
++LONG_NAME = "Round 500ML Tamper-Evident Container with Lid, Food Grade, Clear"
++HELETT_ROW = LabelSize(35, 25, columns=3, column_pitch_mm=37, margin_left_mm=1, row_gap_mm=3,
++                       density=8)
++CELL_W, CELL_H = 280, 200
++SAFETY = 8  # 1 mm of every cell is never printed on
++
++
++def write_config(tmp_path, **extra):
++    path = tmp_path / "config.json"
++    values = {"station_code": "S1", "erp_url": "http://erp", "api_key": "k", "api_secret": "s",
++              "db_path": str(tmp_path / "station.db")}
++    path.write_text(json.dumps({**values, **extra}))
++    return path
++
++
++def make_content(**overrides):
++    values = {
++        "carton_code": CODE_14,
++        "item_name": "Round 500ML T/T",
++        "pack_count": 10,
++        "items_per_pack": 100,
++        "total_weight_g": 45120,
++        "closed_at": datetime(2026, 12, 9, 14, 32),
++        "station_code": "S01",
++        "is_partial": False,
++    }
++    return LabelContent(**{**values, **overrides})
++
++
++# ---- configuration -------------------------------------------------------------------------
++
++
++def test_an_existing_station_keeps_one_100_by_75_label_per_print(tmp_path):
++    config = StationConfig.from_file(write_config(tmp_path))
++    size = config.label_size
++    assert (size.width_mm, size.height_mm, size.columns) == (100, 75, 1)
++    assert size.row_width_mm == 100 and size.column_offsets_dots == [0]
++    assert (size.row_gap_mm, size.density) == (3, 8)
++
++
++def test_the_helett_three_across_stock_is_configured_not_defaulted(tmp_path):
++    config = StationConfig.from_file(write_config(
++        tmp_path, label_width_mm=35, label_height_mm=25, label_columns=3,
++        label_column_pitch_mm=37, label_margin_left_mm=1, label_row_gap_mm=3, label_density=8,
++        label_speed=4, label_head_width_mm=112,
++    ))
++    size = config.label_size
++    assert (size.width_dots, size.height_dots) == (CELL_W, CELL_H)
++    assert size.columns == 3 and size.pitch_mm == 37
++    assert size.row_width_mm == 111  # 1 + 37 + 37 + 35 + 1
++    assert size.column_offsets_dots == [8, 304, 600]
++    assert (size.row_gap_mm, size.density, size.speed) == (3, 8, 4)
++
++
++def test_the_column_pitch_defaults_to_the_label_width_plus_two_mm(tmp_path):
++    config = StationConfig.from_file(write_config(
++        tmp_path, label_width_mm=35, label_height_mm=25, label_columns=3, label_head_width_mm=112))
++    assert config.label_size.pitch_mm == 37
++    assert config.label_size.margin_left_mm == 1
++
++
++def test_a_row_width_can_be_set_by_hand(tmp_path):
++    config = StationConfig.from_file(write_config(
++        tmp_path, label_width_mm=35, label_height_mm=25, label_columns=3, label_row_width_mm=110,
++        label_head_width_mm=112))
++    assert config.label_size.row_width_mm == 110
++    assert config.label_size.row_width_dots == 880
++
++
++@pytest.mark.parametrize(
++    "extra",
++    [
++        {"label_columns": 0}, {"label_columns": 5}, {"label_columns": 2.0}, {"label_columns": True},
++        {"label_columns": 3, "label_width_mm": 35, "label_column_pitch_mm": 34},
++        {"label_columns": 3, "label_width_mm": 35, "label_row_width_mm": 100},
++        {"label_columns": 3, "label_width_mm": 45, "label_column_pitch_mm": 47},
++        {"label_margin_left_mm": -1}, {"label_margin_left_mm": 11}, {"label_margin_left_mm": "1"},
++        {"label_row_gap_mm": -0.5}, {"label_row_gap_mm": 11}, {"label_row_gap_mm": False},
++        {"label_density": -1}, {"label_density": 16}, {"label_density": 8.5},
++        {"label_speed": 0}, {"label_speed": 7}, {"label_speed": "4"},
++        {"label_width_mm": 24}, {"label_height_mm": 19},
++    ],
++)
++def test_label_row_settings_are_validated(tmp_path, extra):
++    with pytest.raises(ValueError, match="label_"):
++        StationConfig.from_file(write_config(tmp_path, **extra))
++
++
++# ---- TSPL row ------------------------------------------------------------------------------
++
++TSPL_FONT = {font.token: font for font in [*TSPL_FONTS, *TSPL_COMPACT_FONTS]}
++TEXT = re.compile(r'^TEXT (\d+),(\d+),("\d",0,\d+,\d+),"([^"]*)"$')
++QRCODE = re.compile(r'^QRCODE (\d+),(\d+),Q,(\d+),A,0,M2,S7,"([^"]*)"$')
++
++
++def tspl_lines(output: bytes) -> list[str]:
++    text = output.decode("ascii")
++    assert text.endswith("\r\n")
++    return text.split("\r\n")[:-1]
++
++
++def tspl_cells(output: bytes, size: LabelSize):
++    """Per column: text boxes (left, top, right, bottom, text) and the QR box, in cell dots."""
++    cells = [{"texts": [], "qr": []} for _ in range(size.columns)]
++    offsets = size.column_offsets_dots
++
++    def column(x):
++        index = max(i for i, offset in enumerate(offsets) if x >= offset)
++        return index, x - offsets[index]
++
++    for line in tspl_lines(output):
++        if match := TEXT.match(line):
++            x, y, token, text = match.groups()
++            index, left = column(int(x))
++            font = TSPL_FONT[token]
++            cells[index]["texts"].append(
++                (left, int(y), left + len(text) * font.char_width, int(y) + font.height, text))
++        elif match := QRCODE.match(line):
++            x, y, magnification, data = match.groups()
++            index, left = column(int(x))
++            side = int(magnification) * qr_modules(data)
++            cells[index]["qr"].append((left, int(y), left + side, int(y) + side, data,
++                                       int(magnification)))
++    return cells
++
++
++def assert_cell_fits(texts, qr, width, height, margin=SAFETY):
++    left, top, right, bottom, _data, magnification = qr
++    quiet = 4 * magnification
++    assert left >= quiet and top >= quiet, "QR quiet zone inside the cell"
++    assert right <= width - margin and bottom <= height - margin
++    for box in texts:
++        assert margin <= box[0] and box[2] <= width - margin, box
++        assert margin <= box[1] and box[3] <= height - margin, box
++        apart = (box[2] <= left - quiet or box[0] >= right + quiet or box[3] <= top - quiet
++                 or box[1] >= bottom + quiet)
++        assert apart, f"{box[4]!r} is inside the QR quiet zone"
++    for one, other in itertools.combinations(texts, 2):
++        disjoint = (one[2] <= other[0] or other[2] <= one[0] or one[3] <= other[1]
++                    or other[3] <= one[1])
++        assert disjoint, (one[4], other[4])
++
++
++def test_a_row_has_one_header_and_prints_once():
++    lines = tspl_lines(render_tspl(make_content(), HELETT_ROW))
++    assert lines[:6] == ["SIZE 111 mm,25 mm", "GAP 3 mm,0 mm", "DENSITY 8", "SPEED 4",
++                         "DIRECTION 0", "CLS"]
++    assert lines[-1] == "PRINT 1,1"
++    for command in ("SIZE", "GAP", "DENSITY", "CLS", "PRINT"):
++        assert sum(line.startswith(command + " ") or line == command for line in lines) == 1
++
++
++def test_all_three_labels_of_a_row_are_identical_and_carry_the_carton_code():
++    output = render_tspl(make_content(), HELETT_ROW)
++    cells = tspl_cells(output, HELETT_ROW)
++    assert [len(cell["qr"]) for cell in cells] == [1, 1, 1]
++    assert cells[0] == cells[1] == cells[2]
++    assert cells[0]["qr"][0][4] == CODE_14
++    assert sum(line.count(f'"{CODE_14}"') for line in tspl_lines(output)) == 6  # 3 QR + 3 text
++
++
++@pytest.mark.parametrize("code", [CODE_14, CODE_24])
++@pytest.mark.parametrize("is_partial", [False, True])
++def test_every_field_stays_inside_its_35_by_25_cell(code, is_partial):
++    content = make_content(carton_code=code, item_name=LONG_NAME, is_partial=is_partial,
++                           pack_count=3 if is_partial else 10, total_weight_g=149990)
++    output = render_tspl(content, HELETT_ROW)
++    assert max(int(m) for m in re.findall(r"(?:TEXT|QRCODE) (\d+),", output.decode())) < 888
++    for cell in tspl_cells(output, HELETT_ROW):
++        assert_cell_fits(cell["texts"], cell["qr"][0], CELL_W, CELL_H)
++
++
++def test_the_compact_label_shows_code_quantity_packs_weight_time_and_name():
++    texts = [box[4] for box in tspl_cells(render_tspl(make_content(), HELETT_ROW), HELETT_ROW)[0]["texts"]]
++    assert CODE_14 in texts
++    assert "1000 pcs" in texts
++    assert "10 packs" in texts
++    assert "45.120 kg" in texts
++    assert "2026-12-09 14:32" in texts
++    assert "Round 500ML T/T" in texts
++    assert "PARTIAL" not in texts
++
++
++def test_a_partial_carton_says_partial_on_the_small_label():
++    content = make_content(pack_count=3, is_partial=True, total_weight_g=13500)
++    texts = [box[4] for box in tspl_cells(render_tspl(content, HELETT_ROW), HELETT_ROW)[0]["texts"]]
++    assert {"300 pcs", "3 packs", "PARTIAL", "13.500 kg"} <= set(texts)
++
++
++def test_a_24_character_code_is_split_on_two_lines_in_font_2_never_cut():
++    cell = tspl_cells(render_tspl(make_content(carton_code=CODE_24), HELETT_ROW), HELETT_ROW)[0]
++    code_boxes = [box for box in cell["texts"] if len(box[4]) >= 4 and box[4] in CODE_24]
++    assert "".join(box[4] for box in sorted(code_boxes, key=lambda box: box[1])) == CODE_24
++    assert len(code_boxes) == 2
++    assert all(box[3] - box[1] == 20 for box in code_boxes), "font 2 is 20 dots tall"
++
++
++def test_the_qr_cell_is_scannable_size_with_a_quiet_zone():
++    for code in (CODE_14, CODE_24):
++        qr = tspl_cells(render_tspl(make_content(carton_code=code), HELETT_ROW), HELETT_ROW)[0]["qr"][0]
++        assert qr[5] >= 4, "a module of at least 4 dots (0.5 mm)"
++        assert qr[0] >= 4 * qr[5] and qr[1] >= 4 * qr[5]
++
++
++def test_the_item_name_is_the_first_line_dropped_then_the_time():
++    content = make_content(carton_code=CODE_24, item_name=LONG_NAME, is_partial=True,
++                           pack_count=3)
++    tight = LabelSize(35, 20, columns=3)
++    texts = [box[4] for cell in tspl_cells(render_tspl(content, tight), tight)[:1]
++             for box in cell["texts"]]
++    assert "300 pcs" in texts and "PARTIAL" in texts and "45.120 kg" in texts
++    assert not any(text.startswith("Round") for text in texts)
++
++
++def test_the_label_text_never_contains_a_quote_or_command_character():
++    content = make_content(item_name='Evil" PRINT 99\r\nCLS ~^', carton_code=CODE_14)
++    for line in tspl_lines(render_tspl(content, HELETT_ROW)):
++        if line.startswith("TEXT"):
++            assert TEXT.match(line), line
++
++
++@pytest.mark.parametrize("width", [25, 30, 35, 40, 49, 60, 100])
++@pytest.mark.parametrize("height", [20, 22, 25, 29, 40, 75])
++@pytest.mark.parametrize("code", [CODE_14, CODE_24, "STATION-01-ABCDEFGHJKLMNPQRSTUVWXY"])
++def test_small_labels_never_overflow_in_either_language(width, height, code):
++    content = make_content(carton_code=code, item_name=LONG_NAME, is_partial=True,
++                           pack_count=999, items_per_pack=1000, total_weight_g=9999999)
++    size = LabelSize(width, height)
++    if width < 50 or height < 30:
++        for cell in tspl_cells(render_tspl(content, size), size):
++            assert_cell_fits(cell["texts"], cell["qr"][0], size.width_dots, size.height_dots)
++            assert code in "".join(box[4] for box in cell["texts"]) or any(
++                box[4] == code for box in cell["texts"])
++    zpl = render_zpl(content, size).decode("ascii")
++    assert f"^PW{size.row_width_dots}" in zpl
++
++
++def test_zpl_prints_the_same_row_three_across():
++    zpl = render_zpl(make_content(), HELETT_ROW).decode("ascii")
++    assert zpl.count("^XA") == 1 and zpl.count("^XZ") == 1
++    assert f"^PW{HELETT_ROW.row_width_dots}" in zpl and "^LL200" in zpl
++    assert zpl.count(f"^FDQA,{CODE_14}^FS") == 3
++    assert {font.height for font in ZPL_COMPACT_FONTS} >= {12, 20}
++
++
++# ---- preview -------------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize("code", [CODE_14, CODE_24, "lower-case code 1"])
++def test_the_preview_qr_has_the_module_count_the_layout_budgets(code):
++    matrix = qr_matrix(code)
++    assert len(matrix) == qr_modules(code) and all(len(row) == len(matrix) for row in matrix)
++    # Finder patterns in three corners.
++    for x, y in ((0, 0), (len(matrix) - 7, 0), (0, len(matrix) - 7)):
++        assert all(matrix[y][x + i] for i in range(7)) and all(matrix[y + i][x] for i in range(7))
++
++
++def test_the_row_preview_is_a_203_dpi_bitmap_of_the_row(qapp):
++    image = row_image(render_tspl(make_content(), HELETT_ROW))
++    assert (image.width(), image.height()) == (HELETT_ROW.row_width_dots, CELL_H)
++    dark = image.pixelColor(8 + 16, 16)  # top-left finder module of the first QR
++    assert dark.lightness() < 50
++
++
++# ---- Bluetooth transport -------------------------------------------------------------------
++
++
++class FakeSocket:
++    def __init__(self, fail_connect=None, replies=(), on_close=None):
++        self.fail_connect = fail_connect
++        self.replies = list(replies)
++        self.sent = b""
++        self.connected_to = None
++        self.closed = False
++
++    def settimeout(self, _seconds):
++        pass
++
++    def connect(self, address):
++        if self.fail_connect:
++            raise self.fail_connect
++        self.connected_to = address
++
++    def sendall(self, data):
++        self.sent += data
++
++    def recv(self, _size):
++        if self.replies:
++            reply = self.replies.pop(0)
++            if isinstance(reply, Exception):
++                raise reply
++            return reply
++        raise TimeoutError
++
++    def close(self):
++        self.closed = True
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *_args):
++        self.close()
++
++
++def factory(*sockets):
++    queue = list(sockets)
++    return lambda: queue.pop(0)
++
++
++def test_ebusy_releases_the_leftover_link_and_retries():
++    released = []
++    busy = FakeSocket(fail_connect=OSError(errno.EBUSY, "Device or resource busy"))
++    good = FakeSocket()
++    printer = BluetoothPrinter(MAC, socket_factory=factory(busy, good),
++                               release_link=lambda address, _timeout: released.append(address))
++    printer.send(b"PRINT 1,1\r\n")
++    assert released == [MAC]
++    assert good.sent == b"PRINT 1,1\r\n" and good.closed
++
++
++def test_a_link_that_stays_busy_gives_up_with_the_recovery_command():
++    sockets = [FakeSocket(fail_connect=OSError(errno.EBUSY, "Device or resource busy"))
++               for _ in range(3)]
++    printer = BluetoothPrinter(MAC, socket_factory=factory(*sockets),
++                               release_link=lambda *_: None)
++    with pytest.raises(PrinterError, match="bluetoothctl power off"):
++        printer.send(b"x")
++
++
++def test_the_printer_is_found_again_after_it_was_switched_off_and_on():
++    off = FakeSocket(fail_connect=OSError(errno.EHOSTDOWN, "Host is down"))
++    on = FakeSocket()
++    printer = BluetoothPrinter(MAC, socket_factory=factory(off, on), release_link=lambda *_: None)
++    with pytest.raises(PrinterError, match="switched on and in range"):
++        printer.send(b"first")
++    printer.send(b"second")
++    assert on.sent == b"second"
++
++
++def test_a_tspl_printer_is_asked_for_its_status_before_and_after_the_label():
++    sock = FakeSocket(replies=[b"\x00", b"\x20"])
++    BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?").send(b"LABEL")
++    assert sock.sent == b"\x1b!?LABEL\x1b!?"
++
++
++@pytest.mark.parametrize(
++    ("status", "reason"),
++    [(b"\x04", "out of paper"), (b"\x01", "head open"), (b"\x02", "paper jam"),
++     (b"\x10", "paused"), (b"\x80", "printer error")],
++)
++def test_a_printer_fault_reported_before_printing_is_a_printer_error(status, reason):
++    sock = FakeSocket(replies=[status])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    with pytest.raises(PrinterError, match=reason):
++        printer.send(b"LABEL")
++    assert b"LABEL" not in sock.sent
++
++
++def test_a_printer_that_does_not_answer_the_status_query_still_gets_the_label():
++    sock = FakeSocket(replies=[TimeoutError(), TimeoutError()])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?",
++                               timeout_seconds=0.2)
++    printer.send(b"LABEL")
++    assert b"LABEL" in sock.sent
++
++
++def test_the_whole_send_stays_within_the_print_deadline():
++    clock = iter([0.0, 0.0, 11.0, 11.0, 11.0, 11.0])
++    busy = FakeSocket(fail_connect=OSError(errno.EBUSY, "Device or resource busy"))
++    printer = BluetoothPrinter(MAC, socket_factory=factory(busy, FakeSocket()),
++                               release_link=lambda *_: None, clock=lambda: next(clock))
++    with pytest.raises(PrinterError, match="did not take the label within 10 s"):
++        printer.send(b"x")
++
++
++def test_a_tspl_station_asks_its_bluetooth_printer_for_status_on_the_configured_channel():
++    from packstation import __main__ as entry
++    from packstation.devices import DeviceChoice
++
++    printer = entry.build_printer_for(DeviceChoice("bluetooth", MAC), "tspl", channel=2)
++    assert printer.status_query == b"\x1b!?" and printer.channel == 2
++    assert entry.build_printer_for(DeviceChoice("bluetooth", MAC)).status_query is None
++
++
++def test_the_printer_channel_is_read_from_the_config(tmp_path):
++    from packstation import __main__ as entry
++
++    path = write_config(tmp_path, printer_kind="bluetooth", printer_port=MAC, printer_channel=1,
++                        label_language="tspl")
++    options = entry.DeviceOptions.from_file(path)
++    assert options.printer_channel == 1 and options.label_language == "tspl"
++
++
++# ---- fix round 1 ---------------------------------------------------------------------------
++
++FONT_2_HEIGHT = 20
++
++
++def cell_boxes(content):
++    return tspl_cells(render_tspl(content, HELETT_ROW), HELETT_ROW)[0]["texts"]
++
++
++@pytest.mark.parametrize("code", [CODE_14, CODE_24])
++@pytest.mark.parametrize("is_partial", [False, True])
++def test_code_quantity_and_weight_keep_font_2_or_larger(code, is_partial):
++    content = make_content(carton_code=code, is_partial=is_partial,
++                           pack_count=3 if is_partial else 10, total_weight_g=13500)
++    boxes = cell_boxes(content)
++    by_text = {box[4]: box for box in boxes}
++    quantity = "300 pcs" if is_partial else "1000 pcs"
++    for text in (quantity, "13.500 kg", *(["PARTIAL"] if is_partial else [])):
++        assert by_text[text][3] - by_text[text][1] >= FONT_2_HEIGHT, text
++    code_boxes = [box for box in boxes if len(box[4]) >= 4 and box[4] in code]
++    assert "".join(box[4] for box in sorted(code_boxes, key=lambda box: box[1])) == code
++    assert all(box[3] - box[1] >= FONT_2_HEIGHT for box in code_boxes)
++    assert "2026-12-09 14:32" in by_text, "the closed time still fits (font 1 is fine for it)"
++    assert any(text.startswith("Round") for text in by_text), "the item name still fits"
++    assert_cell_fits(boxes, tspl_cells(render_tspl(content, HELETT_ROW), HELETT_ROW)[0]["qr"][0],
++                     CELL_W, CELL_H)
++
++
++def test_the_head_width_defaults_to_a_4_inch_head_and_refuses_a_wider_row(tmp_path):
++    assert StationConfig.from_file(write_config(tmp_path)).label_head_width_mm == 104
++    with pytest.raises(ValueError, match=r"111 mm.*label_head_width_mm 104"):
++        StationConfig.from_file(write_config(
++            tmp_path, label_width_mm=35, label_height_mm=25, label_columns=3,
++            label_column_pitch_mm=37, label_margin_left_mm=1))
++
++
++@pytest.mark.parametrize("value", [0, 24, 121, "104", True, None])
++def test_the_head_width_is_validated(tmp_path, value):
++    with pytest.raises(ValueError, match="label_head_width_mm"):
++        StationConfig.from_file(write_config(tmp_path, label_head_width_mm=value))
++
++
++def test_the_print_direction_is_configurable(tmp_path):
++    assert StationConfig.from_file(write_config(tmp_path)).label_size.direction == 0
++    config = StationConfig.from_file(write_config(tmp_path, label_direction=1))
++    assert "DIRECTION 1" in tspl_lines(render_tspl(make_content(), config.label_size))
++    for value in (2, -1, "1", True):
++        with pytest.raises(ValueError, match="label_direction"):
++            StationConfig.from_file(write_config(tmp_path, label_direction=value))
++
++
++def test_a_fault_after_the_label_says_the_row_may_have_printed_partly():
++    sock = FakeSocket(replies=[b"\x00", b"\x04"])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    with pytest.raises(PrinterError, match="may have printed partly"):
++        printer.send(b"LABEL")
++
++
++def test_a_fault_message_has_the_status_byte_and_what_to_do():
++    sock = FakeSocket(replies=[b"\x06"])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    with pytest.raises(PrinterError) as raised:
++        printer.send(b"LABEL")
++    message = str(raised.value)
++    assert "paper jam, out of paper" in message and "status 06" in message
++    assert "reseat the roll" in message
++
++
++def test_bit_6_is_named_as_a_guess():
++    sock = FakeSocket(replies=[b"\x40"])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    with pytest.raises(PrinterError, match=r"printer error 0x40 \(cover open\?\)"):
++        printer.send(b"LABEL")
++
++
++class LateSocket(FakeSocket):
++    """The first status answer arrives only after the first wait has given up."""
++
++    def __init__(self):
++        super().__init__()
++        self.pending = []
++        self.queries = 0
++
++    def sendall(self, data):
++        super().sendall(data)
++        if data == b"\x1b!?":
++            self.queries += 1
++            if self.queries == 2:
++                self.pending.append(b"\x04")  # the answer to the second query: out of paper
++
++    def recv(self, _size):
++        if self.queries == 1 and not getattr(self, "late_sent", False):
++            self.late_sent = True
++            self.pending.append(b"\x00")  # the late answer to the first query
++            raise TimeoutError
++        if self.pending:
++            return self.pending.pop(0)
++        raise TimeoutError
++
++
++def test_a_late_status_byte_is_not_taken_as_the_answer_after_the_label():
++    sock = LateSocket()
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    with pytest.raises(PrinterError, match="out of paper"):
++        printer.send(b"LABEL")
++
++
++def test_a_connection_closed_after_the_label_counts_as_sent_with_a_warning(caplog):
++    sock = FakeSocket(replies=[b"\x00", b""])
++    printer = BluetoothPrinter(MAC, socket_factory=lambda: sock, status_query=b"\x1b!?")
++    printer.send(b"LABEL")
++    assert "no status after the label" in caplog.text
++
++
++def test_a_refused_connection_mentions_the_channel():
++    sock = FakeSocket(fail_connect=OSError(errno.ECONNREFUSED, "Connection refused"))
++    printer = BluetoothPrinter(MAC, channel=3, socket_factory=lambda: sock)
++    with pytest.raises(PrinterError, match="channel 3"):
++        printer.send(b"x")
++
++
++@pytest.mark.parametrize("value", [0, 31, "1", True, 1.0])
++def test_the_printer_channel_is_validated(tmp_path, value):
++    from packstation import __main__ as entry
++
++    with pytest.raises(ValueError, match="printer_channel"):
++        entry.DeviceOptions.from_file(write_config(tmp_path, printer_channel=value))
++
++
++def test_build_printer_honours_the_channel_and_the_status_query():
++    from packstation import __main__ as entry
++
++    options = entry.DeviceOptions(printer_kind="bluetooth", printer_port=MAC, printer_channel=4,
++                                  label_language="tspl")
++    printer = entry.build_printer(options, False)
++    assert printer.channel == 4 and printer.status_query == b"\x1b!?"
++
++
++def test_the_station_prints_a_row_of_three_as_one_job(tmp_path):
++    import sys
++    from dataclasses import replace
++    from pathlib import Path
++
++    sys.path.insert(0, str(Path(__file__).parent))
++    from rig import FailingPrinter, Rig
++
++    rig = Rig(tmp_path, options=__import__("packstation.service", fromlist=["RuntimeOptions"])
++              .RuntimeOptions(label_language="tspl"))
++    rig.config = replace(rig.config, label_width_mm=35, label_height_mm=25, label_columns=3,
++                         label_head_width_mm=112)
++    rig.service = rig.build_service()
++    rig.weigh_packs(2)
++    carton = rig.service.close_partial()
++    assert len(rig.printer.sent) == 1
++    row = rig.printer.sent[0].decode("ascii")
++    assert row.count("QRCODE") == 3 and row.count("PRINT 1,1") == 1
++    assert row.count(f'"{carton.code}"') == 6
++
++    rig.service.reprint_last()
++    assert len(rig.printer.sent) == 2
++    assert rig.store.last_closed_carton().reprint_count == 1
++
++    failing = FailingPrinter()
++    failing.send = lambda _data: (_ for _ in ()).throw(
++        PrinterError("Printer reports: paper jam, out of paper (status 06)"))
++    rig.printer = rig.service._printer = failing
++    rig.weigh_packs(1)
++    rig.service.close_partial()
++    assert rig.service.tick().is_label_unprinted
++    reply = rig.service.handle_command({"cmd": "skip_label", "reason": "Printer out of paper"})
++    assert reply == {"ok": True}
++    assert not rig.service.tick().is_label_unprinted
+diff --git a/tests/test_main.py b/tests/test_main.py
+index 50892de..f770d8a 100644
+--- a/tests/test_main.py
++++ b/tests/test_main.py
+@@ -193,5 +193,34 @@ def test_the_protocol_is_read_from_the_config_file(tmp_path):
+ def test_an_unknown_protocol_stops_the_service_with_a_clear_message(tmp_path):
+     path = write_config(tmp_path, scale_protocol="mettler")
+ 
+     with pytest.raises(SystemExit, match="scale_protocol"):
+         entry.main(["--config", str(path), "--simulate"])
++
++
++# --- telemetry (Task 5) ---------------------------------------------------------------------------
++
++
++def test_main_gives_the_sync_worker_the_service_telemetry(tmp_path, monkeypatch):
++    path = write_config(tmp_path)
++    captured = {}
++
++    class Stop(Exception):
++        pass
++
++    real_worker = entry.SyncWorker
++
++    def capture_worker(*arguments, **options):
++        captured.update(options)
++        return real_worker(*arguments, **options)
++
++    def stop(*arguments, **options):
++        raise Stop
++
++    monkeypatch.setattr(entry, "SyncWorker", capture_worker)
++    monkeypatch.setattr(entry, "IpcServer", stop)
++    with pytest.raises(Stop):
++        entry.main(["--config", str(path), "--simulate"])
++
++    telemetry = captured["telemetry"]()
++    assert set(telemetry) >= {"sync_pending", "software_version"}
++    assert telemetry["sync_pending"] == 0
+diff --git a/tests/test_printing.py b/tests/test_printing.py
+index 0b04b74..e1276ed 100644
+--- a/tests/test_printing.py
++++ b/tests/test_printing.py
+@@ -287,16 +287,17 @@ def test_100x75_label_keeps_every_line_for_a_long_name():
+ 
+ def test_a_short_label_drops_the_station_first_then_the_closed_time():
+     content = make_content(item_name=LONG_NAME, carton_code=CODE_24, is_partial=True)
+     short = render_tspl(content, LabelSize(50, 30)).decode("ascii")
+     assert "STATION" not in short and "CLOSED 2026-12-08 14:30" in short
++    texts, qr = tspl_fields(short)
++    assert_inside(texts, qr, LabelSize(50, 30).width_dots, LabelSize(50, 30).height_dots)
++    # Below 30 mm the compact layout takes over (tests/test_label_rows.py): no station line,
++    # but the weight, PARTIAL and the quantity stay.
+     shorter = render_tspl(content, LabelSize(50, 26)).decode("ascii")
+-    assert "STATION" not in shorter and "CLOSED" not in shorter
+-    assert "WEIGHT: 4.520 kg" in shorter and "PARTIAL" in shorter and "QTY: 10 pcs" in shorter
+-    for size in (LabelSize(50, 30), LabelSize(50, 26)):
+-        texts, qr = tspl_fields(render_tspl(content, size).decode("ascii"))
+-        assert_inside(texts, qr, size.width_dots, size.height_dots)
++    assert "STATION" not in shorter
++    assert '"4.520 kg"' in shorter and '"PARTIAL"' in shorter and '"10 pcs"' in shorter
+ 
+ 
+ @pytest.mark.parametrize("size", [LabelSize(50, 30), LabelSize(50, 75), LabelSize(60, 40)])
+ def test_a_34_character_code_wraps_onto_two_lines_instead_of_running_off_a_narrow_label(size):
+     code = "STATION-01-ABCDEFGHJKLMNPQRSTUVWXY"
+diff --git a/tests/test_service_devices.py b/tests/test_service_devices.py
+index 3228956..12e32e3 100644
+--- a/tests/test_service_devices.py
++++ b/tests/test_service_devices.py
+@@ -667,5 +667,74 @@ def test_device_flow_over_the_socket_with_the_real_builders(tmp_path):
+     assert state.pack_count == 1
+     assert printed == {"ok": True, "cmd": "test_device", "device": "printer", "printed": True,
+                        "simulated": True}
+     assert rig.saved()["scale_kind"] == "simulated"
+     assert rig.saved()["scale_port"] == "/dev/ttyUSB7"
++
++
++# --- telemetry for the ERP (Task 5) -------------------------------------------------------------
++
++
++def test_the_telemetry_reports_backlog_device_states_and_version(tmp_path):
++    from importlib.metadata import version
++
++    rig = DeviceRig(tmp_path, scale_choice=DeviceChoice("serial", "/dev/ttyUSB3"))
++    rig.service.tick()
++    rig.store.count_unsynced = lambda: 4
++
++    assert rig.service.telemetry() == {
++        "sync_pending": 4,
++        "scale_state": "not_found",
++        "printer_state": "simulated",
++        "software_version": version("packstation"),
++    }
++
++
++def test_the_telemetry_holds_no_port_reason_or_operator(tmp_path):
++    rig = DeviceRig(tmp_path, scale_choice=DeviceChoice("serial", "/dev/ttyUSB3"))
++    rig.service.tick()
++
++    text = json.dumps(rig.service.telemetry())
++
++    assert "/dev/" not in text
++    assert "Nothing connected" not in text
++    assert set(rig.service.telemetry()) == {
++        "sync_pending",
++        "scale_state",
++        "printer_state",
++        "software_version",
++    }
++
++
++def test_before_the_first_poll_the_telemetry_has_no_device_states(tmp_path):
++    rig = DeviceRig(tmp_path)
++    service = rig.new_service()
++
++    telemetry = service.telemetry()
++
++    assert "scale_state" not in telemetry and "printer_state" not in telemetry
++    assert telemetry["sync_pending"] == 0
++
++
++def test_the_telemetry_never_waits_for_the_service_lock(tmp_path):
++    rig = DeviceRig(tmp_path)
++    rig.service.tick()
++    held, release = threading.Event(), threading.Event()
++
++    def hold():
++        with rig.service._lock:
++            held.set()
++            release.wait(5)
++
++    holder = threading.Thread(target=hold)
++    holder.start()
++    held.wait(5)
++    try:
++        result = {}
++        reader = threading.Thread(target=lambda: result.update(rig.service.telemetry()))
++        reader.start()
++        reader.join(1)
++        assert not reader.is_alive()
++        assert result["printer_state"] == "simulated"
++    finally:
++        release.set()
++        holder.join()
+diff --git a/tests/test_sync.py b/tests/test_sync.py
+index b865f03..151e25c 100644
+--- a/tests/test_sync.py
++++ b/tests/test_sync.py
+@@ -1003,5 +1003,109 @@ def test_labels_pending_across_a_restart_are_sent_by_the_next_worker(erp, store,
+ 
+     SyncWorker(reopened, make_config(tmp_path, erp.url)).push_pending()
+ 
+     assert len(erp.label_requests()) == 1
+     assert reopened.labels_to_sync() == []
++
++
++# --- telemetry on the config pull (Task 5) ------------------------------------------------------
++
++
++def config_queries(erp):
++    """The query of every config pull the fake ERP saw."""
++    from urllib.parse import parse_qs, urlsplit
++
++    return [
++        parse_qs(urlsplit(path).query)
++        for path, _, _ in erp.requests
++        if urlsplit(path).path.endswith("get_station_config")
++    ]
++
++
++TELEMETRY = {
++    "sync_pending": 3,
++    "scale_state": "connected",
++    "printer_state": "not_found",
++    "software_version": "0.1.0",
++}
++
++
++def test_the_config_pull_carries_the_station_telemetry(erp, store, tmp_path):
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    assert worker.pull_config().item == "RICE-1KG"
++
++    assert config_queries(erp) == [
++        {
++            "sync_pending": ["3"],
++            "scale_state": ["connected"],
++            "printer_state": ["not_found"],
++            "software_version": ["0.1.0"],
++        }
++    ]
++
++
++def test_telemetry_adds_no_request(erp, store, tmp_path):
++    erp.operators_message = {"operators": [], "hashing": {}}
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    worker.pull_config()
++
++    paths = [path.split("?")[0].rsplit(".", 1)[-1] for path, _, _ in erp.requests]
++    assert paths == ["get_station_config", "get_station_operators"]
++    assert erp.requests[1][2] == {}
++
++
++def test_an_old_erp_app_that_ignores_the_telemetry_still_gives_the_config(erp, store, tmp_path):
++    # The fake ERP, like an app without telemetry, ignores the extra query values.
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    assert worker.pull_config_now() is True
++    assert store.get_item_config()["item"] == "RICE-1KG"
++    assert worker.last_attempt_succeeded is True
++
++
++def test_without_a_telemetry_source_the_pull_sends_no_query(erp, store, tmp_path):
++    worker = SyncWorker(store, make_config(tmp_path, erp.url))
++
++    worker.pull_config()
++
++    assert erp.requests[0][0] == "/api/method/ob_packstation.api.get_station_config"
++
++
++def test_a_failing_telemetry_source_never_stops_the_pull(erp, store, tmp_path, caplog):
++    def broken():
++        raise RuntimeError("token key:secret leaked")
++
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=broken)
++
++    assert worker.pull_config().item == "RICE-1KG"
++    assert config_queries(erp) == [{}]
++    assert "secret" not in caplog.text
++
++
++def test_only_known_well_formed_telemetry_is_sent(erp, store, tmp_path):
++    values = {
++        "sync_pending": True,
++        "scale_state": "x" * 500,
++        "printer_state": None,
++        "software_version": 1.5,
++        "port": "/dev/ttyUSB0",
++        "operator": "Asha",
++    }
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: values)
++
++    worker.pull_config()
++
++    assert config_queries(erp) == [{"scale_state": ["x" * 64]}]
++
++
++def test_a_negative_or_fractional_backlog_is_not_sent(erp, store, tmp_path):
++    for count in (-1, 2.5, "3"):
++        erp.requests.clear()
++        worker = SyncWorker(
++            store,
++            make_config(tmp_path, erp.url),
++            telemetry=lambda count=count: {"sync_pending": count},
++        )
++        worker.pull_config()
++        assert config_queries(erp) == [{}], count

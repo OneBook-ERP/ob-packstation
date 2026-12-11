@@ -1,0 +1,791 @@
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.json b/ob_packstation/pack_station/doctype/carton/carton.json
+index 1dec4a7..f67dff2 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.json
++++ b/ob_packstation/pack_station/doctype/carton/carton.json
+@@ -1,14 +1,14 @@
+ {
+  "doctype": "DocType",
+  "name": "Carton",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-10 10:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "carton_code",
+   "station",
+   "item",
+@@ -34,16 +34,18 @@
+   "closed_at",
+   "received_at",
+   "company",
+   "warehouse",
+   "batch_no",
+   "work_order",
+   "stock_section",
+   "stock_status",
++  "shift_run",
++  "late_for_shift",
+   "stock_entry",
+   "cancelled_stock_entry",
+   "stock_mode_used",
+   "column_break_stock",
+   "stock_error",
+   "stock_posted_at",
+   "stock_attempts",
+   "packs_section",
+@@ -247,17 +249,17 @@
+    "fieldtype": "Section Break",
+    "label": "Stock"
+   },
+   {
+    "fieldname": "stock_status",
+    "search_index": 1,
+    "fieldtype": "Select",
+    "label": "Stock Status",
+-   "options": "Not Applicable\nPending\nDraft\nPosted\nFailed\nHeld\nCancelled",
++   "options": "Not Applicable\nPending\nDraft\nPosted\nFailed\nHeld\nCancelled\nAwaiting Shift Close",
+    "default": "Not Applicable",
+    "read_only": 1,
+    "in_standard_filter": 1,
+    "no_copy": 1,
+    "description": "Set by the stock posting job. Not Applicable while stock posting is off."
+   },
+   {
+    "fieldname": "stock_entry",
+@@ -317,16 +319,33 @@
+    "label": "Packs"
+   },
+   {
+    "fieldname": "packs",
+    "fieldtype": "Table",
+    "label": "Packs",
+    "options": "Carton Pack",
+    "read_only": 1
++  },
++  {
++   "fieldname": "shift_run",
++   "fieldtype": "Link",
++   "label": "Shift Run",
++   "options": "Shift Run",
++   "read_only": 1,
++   "no_copy": 1,
++   "search_index": 1
++  },
++  {
++   "fieldname": "late_for_shift",
++   "fieldtype": "Check",
++   "label": "Late for Shift",
++   "read_only": 1,
++   "no_copy": 1,
++   "description": "Arrived after its shift run was closed; attached to the line's open run"
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "report": 1,
+diff --git a/ob_packstation/pack_station/doctype/pack_item_standard/__init__.py b/ob_packstation/pack_station/doctype/pack_item_standard/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.json b/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.json
+new file mode 100644
+index 0000000..669404d
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.json
+@@ -0,0 +1,38 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Item Standard",
++ "module": "Pack Station",
++ "creation": "2026-12-10 09:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "istable": 1,
++ "field_order": [
++  "item",
++  "ratio"
++ ],
++ "fields": [
++  {
++   "fieldname": "item",
++   "fieldtype": "Link",
++   "label": "Item",
++   "options": "Item",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "ratio",
++   "fieldtype": "Float",
++   "label": "Input to Output Ratio",
++   "reqd": 1,
++   "in_list_view": 1,
++   "precision": "3"
++  }
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": []
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.py b/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.py
+new file mode 100644
+index 0000000..de9f966
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_item_standard/pack_item_standard.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class PackItemStandard(Document):
++	pass
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+index 64d2b88..58f09d6 100644
+--- a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
++++ b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+@@ -1,22 +1,23 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Operator",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 18:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "operator_id",
+   "full_name",
+   "role",
++  "employee",
+   "enabled",
+   "stations_section",
+   "all_stations",
+   "stations",
+   "login_section",
+   "pin_set",
+   "pin_changed_at",
+   "badge_set",
+@@ -150,16 +151,23 @@
+    "label": "Badge Hash",
+    "hidden": 1,
+    "read_only": 1,
+    "permlevel": 1,
+    "unique": 1,
+    "no_copy": 1,
+    "print_hide": 1,
+    "report_hide": 1
++  },
++  {
++   "fieldname": "employee",
++   "fieldtype": "Link",
++   "label": "Employee",
++   "options": "Employee",
++   "description": "Needed to close a Shift Run this operator worked: the Job Card time log is booked to this employee"
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "create": 1,
+diff --git a/ob_packstation/pack_station/doctype/pack_shift/__init__.py b/ob_packstation/pack_station/doctype/pack_shift/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_shift/pack_shift.json b/ob_packstation/pack_station/doctype/pack_shift/pack_shift.json
+new file mode 100644
+index 0000000..b87155a
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_shift/pack_shift.json
+@@ -0,0 +1,45 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Shift",
++ "module": "Pack Station",
++ "creation": "2026-12-10 09:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "istable": 1,
++ "field_order": [
++  "shift_name",
++  "from_time",
++  "to_time"
++ ],
++ "fields": [
++  {
++   "fieldname": "shift_name",
++   "fieldtype": "Data",
++   "label": "Shift",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "from_time",
++   "fieldtype": "Time",
++   "label": "From",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "to_time",
++   "fieldtype": "Time",
++   "label": "To",
++   "reqd": 1,
++   "in_list_view": 1,
++   "description": "Earlier than From: the shift ends the next morning"
++  }
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": []
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_shift/pack_shift.py b/ob_packstation/pack_station/doctype/pack_shift/pack_shift.py
+new file mode 100644
+index 0000000..eb0a708
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_shift/pack_shift.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class PackShift(Document):
++	pass
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.json b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+index 6da9ee8..e6a9dcf 100644
+--- a/ob_packstation/pack_station/doctype/pack_station/pack_station.json
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+@@ -1,14 +1,14 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 20:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "station_code",
+   "item",
+   "target_weight_grams",
+@@ -94,17 +94,17 @@
+    "fieldtype": "Link",
+    "label": "Workstation",
+    "options": "Workstation"
+   },
+   {
+    "fieldname": "production_mode",
+    "fieldtype": "Select",
+    "label": "Production Mode",
+-   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order",
++   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order\nShift Close",
+    "default": "Use Site Default",
+    "description": "For the default item; listed items have their own"
+   },
+   {
+    "fieldname": "stock_basis",
+    "fieldtype": "Select",
+    "label": "Stock Basis",
+    "options": "Use Site Default\nCarton\nPack\nPiece",
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+index ea1d98f..2826fd8 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+@@ -1,14 +1,14 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station Item",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 23:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "item",
+   "target_weight_grams",
+   "tolerance_grams",
+@@ -64,17 +64,17 @@
+    "label": "Enabled",
+    "default": "1",
+    "in_list_view": 1
+   },
+   {
+    "fieldname": "production_mode",
+    "fieldtype": "Select",
+    "label": "Production Mode",
+-   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order",
++   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order\nShift Close",
+    "default": "Use Site Default"
+   },
+   {
+    "fieldname": "stock_basis",
+    "fieldtype": "Select",
+    "label": "Stock Basis",
+    "options": "Use Site Default\nCarton\nPack\nPiece",
+    "default": "Use Site Default"
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+index 8ee69c0..46b4ffa 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+@@ -1,46 +1,52 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station Settings",
+  "module": "Pack Station",
+  "creation": "2026-12-09 00:00:00.000000",
+- "modified": "2026-12-09 18:00:00.000000",
++ "modified": "2026-12-10 09:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "issingle": 1,
+  "field_order": [
+   "enable_stock_posting",
+   "default_mode",
+   "default_stock_basis",
+   "column_break_mode",
+   "default_target_warehouse",
+   "auto_submit",
+   "if_no_work_order",
+   "posting_section",
+   "posting_user",
+-  "max_attempts"
++  "max_attempts",
++  "shift_section",
++  "shifts",
++  "default_io_ratio",
++  "item_standards",
++  "scrap_item",
++  "scrap_warehouse"
+  ],
+  "fields": [
+   {
+    "fieldname": "enable_stock_posting",
+    "fieldtype": "Check",
+    "label": "Enable Stock Posting",
+    "default": "0",
+    "description": "Post each received carton to stock. Off: cartons are recorded only (stock status Not Applicable)."
+   },
+   {
+    "fieldname": "default_mode",
+    "fieldtype": "Select",
+    "label": "Default Mode",
+-   "options": "Receive Finished Goods\nComplete Work Order",
++   "options": "Receive Finished Goods\nComplete Work Order\nShift Close",
+    "default": "Receive Finished Goods",
+    "reqd": 1,
+-   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this."
++   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this. Shift Close: cartons wait on a Shift Run and post together when a supervisor closes the shift."
+   },
+   {
+    "fieldname": "default_stock_basis",
+    "fieldtype": "Select",
+    "label": "Default Stock Basis",
+    "options": "Carton\nPack\nPiece",
+    "default": "Carton",
+    "reqd": 1,
+@@ -89,16 +95,56 @@
+   },
+   {
+    "fieldname": "max_attempts",
+    "fieldtype": "Int",
+    "label": "Max Attempts",
+    "default": "5",
+    "non_negative": 1,
+    "description": "Automatic retries of a failed posting before it waits for a manager's Repost."
++  },
++  {
++   "fieldname": "shift_section",
++   "fieldtype": "Section Break",
++   "label": "Shifts and Material Balance"
++  },
++  {
++   "fieldname": "shifts",
++   "fieldtype": "Table",
++   "label": "Shifts",
++   "options": "Pack Shift",
++   "description": "A shift may cross midnight (22:00 to 06:00); its date is the day it started. Shifts must not overlap."
++  },
++  {
++   "fieldname": "default_io_ratio",
++   "fieldtype": "Float",
++   "label": "Default Input to Output Ratio",
++   "default": "1.15",
++   "precision": "3",
++   "description": "Standard kg of foil in per kg of cartons out (1.15 means 1.15 to 1). At least 1."
++  },
++  {
++   "fieldname": "item_standards",
++   "fieldtype": "Table",
++   "label": "Item Standards",
++   "options": "Pack Item Standard",
++   "description": "Ratio override for an item"
++  },
++  {
++   "fieldname": "scrap_item",
++   "fieldtype": "Link",
++   "label": "Scrap Item",
++   "options": "Item",
++   "default": "Aluminium Scrap"
++  },
++  {
++   "fieldname": "scrap_warehouse",
++   "fieldtype": "Link",
++   "label": "Scrap Warehouse",
++   "options": "Warehouse"
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "create": 1,
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py
+index a92188e..a306d4a 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py
+@@ -1,26 +1,29 @@
+ import frappe
+ from frappe import _
+ from frappe.model.document import Document
+ from frappe.utils import cint
+ 
++from ob_packstation.shift_run import validate_ratios, validate_shifts
+ from ob_packstation.stock_posting import CARTON, RECEIVE, serial_batch_active, validate_station_items
+ 
+ 
+ class PackStationSettings(Document):
+ 	"""Site defaults for posting received cartons to stock."""
+ 
+ 	def onload(self):
+ 		# The form shows "Activate serial numbers" only while the Stock Settings switch is off.
+ 		self.set_onload("serial_batch_active", serial_batch_active())
+ 
+ 	def validate(self):
+ 		if cint(self.max_attempts) < 1:
+ 			frappe.throw(_("Max Attempts must be at least 1"))
++		validate_shifts(self)
++		validate_ratios(self)
+ 		if self.stock_rules_changed():
+ 			validate_station_items(self)
+ 
+ 	def stock_rules_changed(self) -> bool:
+ 		"""Only a change that feeds the posting rules re-checks the stations; turning posting off never does."""
+ 		# A Single never saved (or partly stored) may have no before-image: compare with the defaults.
+ 		before = self.get_doc_before_save() or frappe._dict()
+ 
+diff --git a/ob_packstation/shift_run.py b/ob_packstation/shift_run.py
+new file mode 100644
+index 0000000..9a554ce
+--- /dev/null
++++ b/ob_packstation/shift_run.py
+@@ -0,0 +1,84 @@
++"""Shift Run: shift lookup and the input to output standard.
++
++The shift list and the standards live in Pack Station Settings."""
++
++from datetime import timedelta
++
++import frappe
++from frappe import _
++from frappe.utils import get_datetime, get_time
++
++from ob_packstation.stock_posting import get_settings
++
++DAY_SECONDS = 24 * 3600
++
++
++def seconds_of(value) -> int:
++	"""Seconds since midnight for a Time value (string, time or timedelta)."""
++	if isinstance(value, timedelta):
++		return int(value.total_seconds()) % DAY_SECONDS
++	moment = get_time(value)
++	return moment.hour * 3600 + moment.minute * 60 + moment.second
++
++
++def shift_span(shift) -> tuple[int, int]:
++	"""(start, length) in seconds; a shift that ends at or before its start ends the next day."""
++	start, end = seconds_of(shift.from_time), seconds_of(shift.to_time)
++	return start, (end - start) % DAY_SECONDS
++
++
++def validate_shifts(settings):
++	"""Names unique, no zero-length shift, no two shifts overlapping (midnight crossing included)."""
++	names = set()
++	spans = []
++	for row in settings.get("shifts") or []:
++		name = (row.shift_name or "").strip()
++		if name.lower() in names:
++			frappe.throw(_("Shift {0} is listed twice").format(name))
++		names.add(name.lower())
++		start, length = shift_span(row)
++		if not length:
++			frappe.throw(_("Shift {0} starts and ends at the same time").format(name))
++		spans.append((name, start, length))
++	for i, (name_a, start_a, length_a) in enumerate(spans):
++		for name_b, start_b, length_b in spans[i + 1 :]:
++			if (start_b - start_a) % DAY_SECONDS < length_a or (start_a - start_b) % DAY_SECONDS < length_b:
++				frappe.throw(_("Shifts {0} and {1} overlap").format(name_a, name_b))
++
++
++def validate_ratios(settings):
++	if (settings.get("default_io_ratio") or 0) < 1:
++		frappe.throw(_("Default Input to Output Ratio must be at least 1"))
++	seen = set()
++	for row in settings.get("item_standards") or []:
++		if (row.ratio or 0) < 1:
++			frappe.throw(_("Ratio for {0} must be at least 1").format(row.item))
++		if row.item in seen:
++			frappe.throw(_("Item {0} has two standards").format(row.item))
++		seen.add(row.item)
++
++
++def get_shift_for(dt) -> tuple[str, "datetime.date"]:
++	"""(shift name, shift date) for a moment. The boundary minute belongs to the shift that starts
++	then; a shift that crosses midnight is dated the day it started."""
++	moment = get_datetime(dt)
++	shifts = get_settings().get("shifts") or []
++	if not shifts:
++		frappe.throw(_("No shift is set up: add the shifts in Pack Station Settings"))
++	now = moment.hour * 3600 + moment.minute * 60 + moment.second
++	for shift in shifts:
++		start, length = shift_span(shift)
++		offset = (now - start) % DAY_SECONDS
++		if offset < length:
++			started = moment.date() if now >= start else moment.date() - timedelta(days=1)
++			return shift.shift_name, started
++	frappe.throw(_("No shift covers {0}: check the shifts in Pack Station Settings").format(moment.time()))
++
++
++def get_io_ratio(item: str) -> float:
++	"""Standard kg in per kg out for an item: its override, else the default."""
++	settings = get_settings()
++	for row in settings.get("item_standards") or []:
++		if row.item == item:
++			return float(row.ratio)
++	return float(settings.get("default_io_ratio") or 1.15)
+diff --git a/ob_packstation/tests/test_settings.py b/ob_packstation/tests/test_settings.py
+index 4f97110..f070b4c 100644
+--- a/ob_packstation/tests/test_settings.py
++++ b/ob_packstation/tests/test_settings.py
+@@ -125,17 +125,17 @@ class TestPackStationSettings(IntegrationTestCase):
+ 		self.assertEqual(settings.enable_stock_posting, 0)
+ 		self.assertEqual(settings.default_mode, RECEIVE)
+ 		self.assertEqual(settings.default_stock_basis, "Carton")
+ 		self.assertEqual(settings.auto_submit, 1)
+ 		self.assertEqual(settings.if_no_work_order, "Hold for review")
+ 		self.assertEqual(settings.posting_user, "Administrator")
+ 		self.assertEqual(settings.max_attempts, 5)
+ 		self.assertFalse(settings.default_target_warehouse)
+-		self.assertEqual(meta.get_field("default_mode").options.split("\n"), [RECEIVE, COMPLETE])
++		self.assertEqual(meta.get_field("default_mode").options.split("\n"), [RECEIVE, COMPLETE, "Shift Close"])
+ 		self.assertEqual(
+ 			meta.get_field("default_stock_basis").options.split("\n"), ["Carton", "Pack", "Piece"]
+ 		)
+ 		self.assertEqual(
+ 			meta.get_field("if_no_work_order").options.split("\n"),
+ 			["Hold for review", "Receive as finished goods"],
+ 		)
+ 		self.assertEqual(meta.get_field("default_target_warehouse").options, "Warehouse")
+@@ -162,17 +162,17 @@ class TestPackStationSettings(IntegrationTestCase):
+ 		settings.save()
+ 		self.assertEqual(frappe.db.get_single_value("Pack Station Settings", "max_attempts"), 7)
+ 
+ 	# -- schema -----------------------------------------------------------------
+ 
+ 	def test_station_item_has_mode_basis_and_zero_rate_overrides(self):
+ 		meta = frappe.get_meta("Pack Station Item")
+ 		self.assertEqual(
+-			meta.get_field("production_mode").options.split("\n"), [SITE_DEFAULT, RECEIVE, COMPLETE]
++			meta.get_field("production_mode").options.split("\n"), [SITE_DEFAULT, RECEIVE, COMPLETE, "Shift Close"]
+ 		)
+ 		self.assertEqual(meta.get_field("production_mode").default, SITE_DEFAULT)
+ 		self.assertEqual(
+ 			meta.get_field("stock_basis").options.split("\n"), [SITE_DEFAULT, "Carton", "Pack", "Piece"]
+ 		)
+ 		self.assertEqual(meta.get_field("stock_basis").default, SITE_DEFAULT)
+ 		self.assertEqual(meta.get_field("allow_zero_valuation_rate").fieldtype, "Check")
+ 		station = self.add_row(self.make_item("_TS Plain Item"))
+@@ -219,17 +219,17 @@ class TestPackStationSettings(IntegrationTestCase):
+ 		)
+ 
+ 	def test_carton_stock_fields_are_read_only_with_their_options(self):
+ 		meta = frappe.get_meta("Carton")
+ 		for field in STOCK_FIELDS:
+ 			self.assertTrue(meta.get_field(field).read_only, field)
+ 		self.assertEqual(
+ 			meta.get_field("stock_status").options.split("\n"),
+-			["Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled"],
++			["Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled", "Awaiting Shift Close"],
+ 		)
+ 		self.assertEqual(meta.get_field("stock_status").default, "Not Applicable")
+ 		self.assertEqual(meta.get_field("stock_entry").options, "Stock Entry")
+ 		self.assertEqual(
+ 			[meta.get_field(field).fieldtype for field in STOCK_FIELDS],
+ 			["Select", "Link", "Data", "Small Text", "Datetime", "Int"],
+ 		)
+ 
+diff --git a/ob_packstation/tests/test_shift_settings.py b/ob_packstation/tests/test_shift_settings.py
+new file mode 100644
+index 0000000..9858160
+--- /dev/null
++++ b/ob_packstation/tests/test_shift_settings.py
+@@ -0,0 +1,113 @@
++from datetime import datetime
++
++import frappe
++from frappe.tests import IntegrationTestCase
++
++from ob_packstation.shift_run import get_io_ratio, get_shift_for
++from ob_packstation.tests.site_settings import use_default_settings
++
++DAY = {"shift_name": "Day", "from_time": "06:00:00", "to_time": "14:00:00"}
++EVENING = {"shift_name": "Evening", "from_time": "14:00:00", "to_time": "22:00:00"}
++NIGHT = {"shift_name": "Night", "from_time": "22:00:00", "to_time": "06:00:00"}
++
++
++class TestShiftSettings(IntegrationTestCase):
++	def setUp(self):
++		self.addCleanup(frappe.db.rollback)
++		use_default_settings(self)
++
++	def save_settings(self, shifts=(), **values):
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.set("shifts", [])
++		for shift in shifts:
++			settings.append("shifts", shift)
++		settings.update(values)
++		settings.save()
++		return settings
++
++	def test_new_fields_and_options(self):
++		meta = frappe.get_meta("Pack Station Settings")
++		self.assertEqual(meta.get_field("shifts").options, "Pack Shift")
++		self.assertEqual(meta.get_field("item_standards").options, "Pack Item Standard")
++		self.assertEqual(meta.get_field("scrap_item").default, "Aluminium Scrap")
++		self.assertEqual(frappe.get_doc("Pack Station Settings").default_io_ratio, 1.15)
++		self.assertIn("Shift Close", meta.get_field("default_mode").options.split("\n"))
++		for doctype in ("Pack Station", "Pack Station Item"):
++			options = frappe.get_meta(doctype).get_field("production_mode").options
++			self.assertIn("Shift Close", options.split("\n"))
++		self.assertIn(
++			"Awaiting Shift Close", frappe.get_meta("Carton").get_field("stock_status").options.split("\n")
++		)
++		self.assertEqual(frappe.get_meta("Carton").get_field("shift_run").fieldtype, "Link")
++		self.assertTrue(frappe.get_meta("Carton").get_field("late_for_shift").read_only)
++		self.assertEqual(frappe.get_meta("Pack Operator").get_field("employee").options, "Employee")
++
++	def test_day_shift(self):
++		self.save_settings([DAY, EVENING, NIGHT])
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 9, 30)), ("Day", datetime(2026, 12, 10).date()))
++
++	def test_night_shift_date_is_the_day_it_started(self):
++		self.save_settings([DAY, EVENING, NIGHT])
++		start = datetime(2026, 12, 10).date()
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 23, 15)), ("Night", start))
++		self.assertEqual(get_shift_for(datetime(2026, 12, 11, 0, 0)), ("Night", start))
++		self.assertEqual(get_shift_for(datetime(2026, 12, 11, 5, 59, 59)), ("Night", start))
++
++	def test_boundary_belongs_to_the_shift_that_starts_then(self):
++		self.save_settings([DAY, EVENING, NIGHT])
++		d = datetime(2026, 12, 10).date()
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 14, 0))[0], "Evening")
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 13, 59, 59))[0], "Day")
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 6, 0)), ("Day", d))
++		self.assertEqual(get_shift_for(datetime(2026, 12, 10, 22, 0)), ("Night", d))
++
++	def test_no_shift_configured_or_not_covered(self):
++		self.save_settings([])
++		with self.assertRaises(frappe.ValidationError) as ctx:
++			get_shift_for(datetime(2026, 12, 10, 9, 0))
++		self.assertIn("No shift", str(ctx.exception))
++		self.save_settings([DAY])
++		with self.assertRaises(frappe.ValidationError):
++			get_shift_for(datetime(2026, 12, 10, 20, 0))
++
++	def test_overlapping_shifts_refused(self):
++		with self.assertRaises(frappe.ValidationError) as ctx:
++			self.save_settings([DAY, {"shift_name": "Mid", "from_time": "13:00:00", "to_time": "15:00:00"}])
++		self.assertIn("overlap", str(ctx.exception).lower())
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings([NIGHT, {"shift_name": "Early", "from_time": "05:00:00", "to_time": "07:00:00"}])
++
++	def test_touching_shifts_are_fine_and_zero_length_refused(self):
++		self.save_settings([DAY, EVENING, NIGHT])
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings([{"shift_name": "Nothing", "from_time": "08:00:00", "to_time": "08:00:00"}])
++
++	def test_duplicate_shift_name_refused(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings([DAY, dict(EVENING, shift_name="Day")])
++
++	def test_ratio_must_be_at_least_one(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings(default_io_ratio=0.9)
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings(item_standards=[{"item": "Round 500ML T/T", "ratio": 0.5}])
++		self.save_settings(default_io_ratio=1)
++
++	def test_item_override_beats_default(self):
++		self.save_settings(
++			default_io_ratio=1.2, item_standards=[{"item": "Round 500ML T/T", "ratio": 1.1}]
++		)
++		self.assertEqual(get_io_ratio("Round 500ML T/T"), 1.1)
++		self.assertEqual(get_io_ratio("Rect 750ML W/T"), 1.2)
++
++	def test_default_ratio_when_settings_never_saved(self):
++		self.assertEqual(get_io_ratio("Anything"), 1.15)
++
++	def test_duplicate_item_standard_refused(self):
++		with self.assertRaises(frappe.ValidationError):
++			self.save_settings(
++				item_standards=[
++					{"item": "Round 500ML T/T", "ratio": 1.1},
++					{"item": "Round 500ML T/T", "ratio": 1.2},
++				]
++			)
+diff --git a/ob_packstation/tests/test_stock_posting.py b/ob_packstation/tests/test_stock_posting.py
+index 6a58c5e..8aac0ec 100644
+--- a/ob_packstation/tests/test_stock_posting.py
++++ b/ob_packstation/tests/test_stock_posting.py
+@@ -352,17 +352,17 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
+ 		frappe.db.set_value("Pack Station", self.station, "stock_basis", "Pack")
+ 		with self.assertRaisesRegex(frappe.ValidationError, "Serial tracking needs the Carton basis"):
+ 			self.enable()
+ 
+ 	def test_station_has_default_item_overrides(self):
+ 		meta = frappe.get_meta("Pack Station")
+ 		self.assertEqual(
+ 			meta.get_field("production_mode").options.split("\n"),
+-			["Use Site Default", RECEIVE, "Complete Work Order"],
++			["Use Site Default", RECEIVE, "Complete Work Order", "Shift Close"],
+ 		)
+ 		self.assertEqual(
+ 			meta.get_field("stock_basis").options.split("\n"), ["Use Site Default", "Carton", "Pack", "Piece"]
+ 		)
+ 		self.assertEqual(meta.get_field("allow_zero_valuation_rate").fieldtype, "Check")
+ 		station = frappe.get_doc("Pack Station", self.station)
+ 		self.assertEqual(
+ 			(station.production_mode, station.stock_basis, station.allow_zero_valuation_rate),

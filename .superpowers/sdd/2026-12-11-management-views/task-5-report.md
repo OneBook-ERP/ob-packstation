@@ -1,0 +1,3 @@
+# Task 5 report: Floor plan page
+Commit: see git log (feat: Floor Plan page). Tests: 19 new in tests/test_floor_plan.py (failed first, then passed); full suite 639 OK.
+Decisions: link in the Pack Station card of the Packing workspace and in the sidebar after Shift Runs (link_type Page, link_to floor-plan). Empty scale/printer state is treated as not a fault. Percent of target = pieces per active hour per item against item targets (item row, else header), weighted by active hours; shown target is that weighted target, else the station header target. Hint shown via frm.dashboard.add_comment (orange) so it does not clash with the Shift Close intro.

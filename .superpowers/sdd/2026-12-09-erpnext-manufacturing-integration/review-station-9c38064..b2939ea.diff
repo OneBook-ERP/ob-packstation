@@ -1,0 +1,546 @@
+diff --git a/src/packstation/__main__.py b/src/packstation/__main__.py
+index d8f3638..09a292c 100644
+--- a/src/packstation/__main__.py
++++ b/src/packstation/__main__.py
+@@ -226,21 +226,22 @@ def main(arguments: list[str] | None = None) -> None:
+         raise SystemExit(f"Invalid configuration: {error}") from error
+     if devices.scale_protocol is not None and devices.scale_protocol not in PROTOCOLS:
+         raise SystemExit(
+             f"Invalid configuration: scale_protocol {devices.scale_protocol!r} is not one of"
+             f" {', '.join(PROTOCOLS)}"
+         )
+     simulate_scale, simulate_printer = simulation_modes(args)
+     scale_choice, printer_choice = resolve_devices(devices, simulate_scale, simulate_printer)
+     store = CartonStore(config.db_path, station_code=config.station_code)
+     ensure_printer_mode(store, printer_choice.is_simulated)
+-    worker = SyncWorker(store, config)
++    # The service is built below; the worker reads its telemetry only once it runs.
++    worker = SyncWorker(store, config, telemetry=lambda: service.telemetry())
+ 
+     def make_scale(choice: DeviceChoice) -> Scale:
+         return build_scale_for(
+             choice, devices.scale_baud, config.scale_stale_after_s, devices.scale_protocol
+         )
+ 
+     def make_printer(choice: DeviceChoice) -> PrinterTransport:
+         return build_printer_for(choice, devices.label_language, devices.printer_channel)
+ 
+     service = StationService(
+diff --git a/src/packstation/service.py b/src/packstation/service.py
+index 154d412..832347a 100644
+--- a/src/packstation/service.py
++++ b/src/packstation/service.py
+@@ -10,20 +10,21 @@ import contextlib
+ import itertools
+ import json
+ import logging
+ import re
+ import threading
+ import time
+ import uuid
+ from collections.abc import Callable
+ from dataclasses import asdict, dataclass, field, fields, replace
+ from datetime import UTC, datetime
++from importlib.metadata import PackageNotFoundError, version
+ 
+ from packstation.config import StationConfig
+ from packstation.devices import (
+     KINDS,
+     PRINTER,
+     SCALE,
+     SCAN_SECONDS,
+     SIMULATED,
+     DeviceChoice,
+     DeviceSetup,
+@@ -74,20 +75,31 @@ PIN_PATTERNS = {"pin": (re.compile(r"[0-9]{1,16}"), "A PIN is 1 to 16 digits"),
+ NO_PIN_REQUEST = "No device is asking for a PIN"
+ PAIRING_TIMED_OUT = "No PIN entered in time - pairing cancelled"
+ LABEL_PRINTING, LABEL_PRINTED, LABEL_FAILED, LABEL_SKIPPED = "printing", "printed", "failed", "skipped"
+ LABEL_NOT_MADE = "The label could not be made"
+ LABEL_NOT_SENT = "The label could not be sent"
+ LABEL_NOT_RECORDED = "The label print could not be recorded"
+ PRINT_DEADLINE_S = 15.0  # a printer without its own write deadline
+ CounterFactory = Callable[[float, float, int], PackCounter]
+ 
+ 
++def installed_version() -> str | None:
++    """The version of the installed packstation package, if it is installed."""
++    try:
++        return version("packstation")
++    except PackageNotFoundError:
++        return None
++
++
++SOFTWARE_VERSION = installed_version()
++
++
+ def default_counter_factory(
+     target_g: float, tolerance_g: float, packs_per_carton: int
+ ) -> PackCounter:
+     return PackCounter(round(target_g), round(tolerance_g), packs_per_carton)
+ 
+ 
+ @dataclass(frozen=True)
+ class RuntimeOptions:
+     label_language: str = "zpl"
+     allow_simulation: bool = False
+@@ -690,20 +702,38 @@ class StationService:
+         if self._store.operators_pulled_at() is None:
+             return NO_OPERATORS_MESSAGE
+         return NO_OPERATORS_HERE_MESSAGE
+ 
+     def _carton_operator(self) -> dict | None:
+         carton = self._open
+         if carton is None or carton.operator_id is None:
+             return None
+         return {"id": carton.operator_id, "name": carton.operator_name or carton.operator_id}
+ 
++    # --- telemetry -----------------------------------------------------------------------------
++
++    def telemetry(self) -> dict:
++        """The sync backlog, device states and software version, for the ERP's Station Health.
++
++        Read from the last polled state without the service lock, so the sync thread never
++        waits for weighing. Only the state words of the Devices screen leave the station: no
++        port, reason or operator. A state not polled yet is left out.
++        """
++        state = self._last_state
++        telemetry = {"sync_pending": self._store.count_unsynced()}
++        for entry in state.devices if state else []:
++            if entry.get("device") in (SCALE, PRINTER) and entry.get("state"):
++                telemetry[f"{entry['device']}_state"] = entry["state"]
++        if SOFTWARE_VERSION:
++            telemetry["software_version"] = SOFTWARE_VERSION
++        return telemetry
++
+     # --- devices -------------------------------------------------------------------------------
+ 
+     def device_overview(self) -> dict:
+         """Status of both devices, the ports that could be chosen and whether Bluetooth works."""
+         with self._lock:
+             statuses = self._device_statuses()
+         bluetooth = self._devices.bluetooth
+         problem = (
+             {"reason": "Bluetooth is not set up for this station", "command": None}
+             if bluetooth is None
+diff --git a/src/packstation/sync.py b/src/packstation/sync.py
+index 3aa7fe0..674e3b0 100644
+--- a/src/packstation/sync.py
++++ b/src/packstation/sync.py
+@@ -18,20 +18,23 @@ LOGGER = logging.getLogger(__name__)
+ 
+ INITIAL_BACKOFF_S = 5
+ MAXIMUM_BACKOFF_S = 300
+ REQUEST_TIMEOUT_S = 10
+ EXCERPT_LIMIT = 200
+ AUTH_STATUSES = (401, 403)
+ TRANSIENT_STATUSES = (404, 408, 425, 429)
+ SYNCED, STOP, QUARANTINED, MISSING = "synced", "stop", "quarantined", "missing"
+ METHOD_PATH = "/api/method/ob_packstation.api."
+ DESCRIPTION_LIMIT = 300
++# Telemetry sent with each config pull for the ERP's Station Health; nothing else leaves.
++TELEMETRY_TEXT_FIELDS = ("scale_state", "printer_state", "software_version")
++TELEMETRY_TEXT_LIMIT = 64
+ CREDENTIAL_PATTERN = re.compile(
+     r"(?i)(?:authorization\s*[:=]\s*)?token\s+\S+|authorization\s*[:=]\s*\S+"
+ )
+ 
+ 
+ class InvalidMasterData(ValueError):
+     """The ERP sent item data the station must not weigh against."""
+ 
+ 
+ @dataclass(frozen=True)
+@@ -47,34 +50,36 @@ class ItemConfig:
+ class SyncWorker:
+     """Pushes cartons and pulls item config without ever raising on network errors."""
+ 
+     def __init__(
+         self,
+         store: CartonStore,
+         config: StationConfig,
+         session: requests.Session | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], object] | None = None,
++        telemetry: Callable[[], dict] | None = None,
+     ):
+         self._store = store
+         self._config = config
+         self._session = session or requests.Session()
+         self._stop = threading.Event()
+         self._pull_lock = threading.Lock()
+         self._clock = clock
+         self._sleep = sleep or self._stop.wait
+         self._push_due = self._config_due = 0.0
+         self.retry_delay_s = 0
+         self.config_retry_delay_s = 0
+         self.last_attempt_succeeded: bool | None = None
+         self._label_taken: str | None = None
+         self._label_endpoint_missing = False
++        self._telemetry = telemetry
+ 
+     def push_pending(self) -> int:
+         """Send unsynced cartons oldest first, then later reprints; stop at a transient failure."""
+         synced = 0
+         for carton in self._store.unsynced_cartons():
+             if self._stop.is_set():
+                 return synced
+             outcome = self._push(carton)
+             if outcome == STOP:
+                 return synced
+@@ -181,21 +186,21 @@ class SyncWorker:
+         with self._pull_lock:
+             return self._pull_config()
+ 
+     def pull_config_now(self) -> bool:
+         """Operator refresh: pull the item config immediately; True when it was updated."""
+         return self.pull_config() is not None
+ 
+     def _pull_config(self) -> ItemConfig | None:
+         """The item config, then (when the ERP answered at all) the operator list."""
+         try:
+-            reply = self._request("get", "get_station_config", None)
++            reply = self._request("get", "get_station_config", None, self._telemetry_query())
+         except requests.RequestException as error:
+             LOGGER.warning("Config pull failed: %s", self._describe(error))
+             self.config_retry_delay_s = next_delay(self.config_retry_delay_s)
+             self.last_attempt_succeeded = False
+             return None
+         self._pull_operators()
+         try:
+             item_config, items = parse_station_config(reply)
+         except InvalidMasterData as error:
+             LOGGER.error("Ignoring invalid master data from the ERP: %s", error)
+@@ -207,20 +212,34 @@ class SyncWorker:
+             self.config_retry_delay_s = next_delay(self.config_retry_delay_s)
+             self.last_attempt_succeeded = False
+             return None
+         self.config_retry_delay_s = 0
+         self.last_attempt_succeeded = True
+         self._store.save_item_config(vars(item_config))
+         self._store.save_item_list([vars(item) for item in items])
+         self._store.mark_config_pulled()
+         return item_config
+ 
++    def _telemetry_query(self) -> dict:
++        """The station's telemetry as query values of the config pull; none when it fails.
++
++        An ERP app older than telemetry ignores the values (Frappe passes a whitelisted method
++        only the arguments it names), so the pull works against either app.
++        """
++        if self._telemetry is None:
++            return {}
++        try:
++            return telemetry_query(self._telemetry())
++        except Exception as error:  # noqa: BLE001 - telemetry must never stop the pull
++            LOGGER.warning("Telemetry not sent: %s", type(error).__name__)
++            return {}
++
+     def _pull_operators(self) -> None:
+         """Cache the operators allowed at this station; any failure keeps the cached list.
+ 
+         An ERP app without get_station_operators (older than operator login) is not an error
+         worth more than a log line: logins then use the cache, or none is possible yet.
+         """
+         try:
+             # POST: the reply holds hashes, and a GET could be kept by a caching proxy.
+             reply = self._request("post", "get_station_operators", {})
+             if reply.status_code != 200:
+@@ -293,30 +312,49 @@ class SyncWorker:
+         return QUARANTINED
+ 
+     def _back_off(self) -> str:
+         self.retry_delay_s = next_delay(self.retry_delay_s)
+         self.last_attempt_succeeded = False
+         return STOP
+ 
+     def _describe(self, error: Exception) -> str:
+         return describe(error, (self._config.api_key, self._config.api_secret))
+ 
+-    def _request(self, verb: str, method: str, body: dict | None):
++    def _request(self, verb: str, method: str, body: dict | None, query: dict | None = None):
+         send = getattr(self._session, verb)
+         return send(
+             self._config.erp_url.rstrip("/") + METHOD_PATH + method,
+             headers={"Authorization": f"token {self._config.api_key}:{self._config.api_secret}"},
+             timeout=REQUEST_TIMEOUT_S,
+             **({"json": body} if body is not None else {}),
++            **({"params": query} if query else {}),
+         )
+ 
+ 
++def telemetry_query(values: dict) -> dict:
++    """Only the known telemetry: a whole backlog from 0, and texts cut to their cap.
++
++    Anything else (another key, a wrong type, an empty text) is left out.
++    """
++    if not isinstance(values, dict):
++        return {}
++    query = {}
++    pending = values.get("sync_pending")
++    if isinstance(pending, int) and not isinstance(pending, bool) and pending >= 0:
++        query["sync_pending"] = pending
++    for key in TELEMETRY_TEXT_FIELDS:
++        text = values.get(key)
++        if isinstance(text, str) and text.strip():
++            query[key] = text.strip()[:TELEMETRY_TEXT_LIMIT]
++    return query
++
++
+ def parse_station_config(reply) -> tuple[ItemConfig, list[ItemConfig]]:
+     """The default item and every item the station may pack (the default first).
+ 
+     Any shape problem raises ValueError/KeyError/TypeError.
+     An invalid default refuses the whole reply (InvalidMasterData); an invalid or repeated
+     extra item is left out and logged, so one bad row never stops the station. An ERP without
+     an item list lists only its item.
+     """
+     if reply.status_code != 200:
+         raise ValueError(f"status {reply.status_code}")
+diff --git a/tests/test_main.py b/tests/test_main.py
+index 50892de..f770d8a 100644
+--- a/tests/test_main.py
++++ b/tests/test_main.py
+@@ -188,10 +188,39 @@ def test_the_protocol_is_read_from_the_config_file(tmp_path):
+     path = write_config(tmp_path, scale_protocol="opal_kg")
+ 
+     assert entry.DeviceOptions.from_file(path).scale_protocol == "opal_kg"
+ 
+ 
+ def test_an_unknown_protocol_stops_the_service_with_a_clear_message(tmp_path):
+     path = write_config(tmp_path, scale_protocol="mettler")
+ 
+     with pytest.raises(SystemExit, match="scale_protocol"):
+         entry.main(["--config", str(path), "--simulate"])
++
++
++# --- telemetry (Task 5) ---------------------------------------------------------------------------
++
++
++def test_main_gives_the_sync_worker_the_service_telemetry(tmp_path, monkeypatch):
++    path = write_config(tmp_path)
++    captured = {}
++
++    class Stop(Exception):
++        pass
++
++    real_worker = entry.SyncWorker
++
++    def capture_worker(*arguments, **options):
++        captured.update(options)
++        return real_worker(*arguments, **options)
++
++    def stop(*arguments, **options):
++        raise Stop
++
++    monkeypatch.setattr(entry, "SyncWorker", capture_worker)
++    monkeypatch.setattr(entry, "IpcServer", stop)
++    with pytest.raises(Stop):
++        entry.main(["--config", str(path), "--simulate"])
++
++    telemetry = captured["telemetry"]()
++    assert set(telemetry) >= {"sync_pending", "software_version"}
++    assert telemetry["sync_pending"] == 0
+diff --git a/tests/test_service_devices.py b/tests/test_service_devices.py
+index 3228956..12e32e3 100644
+--- a/tests/test_service_devices.py
++++ b/tests/test_service_devices.py
+@@ -662,10 +662,79 @@ def test_device_flow_over_the_socket_with_the_real_builders(tmp_path):
+ 
+     assert moved["ok"] is True
+     assert (missing["state"], missing["reason"]) == ("not_found", "Nothing connected at /dev/ttyUSB7")
+     assert refused["ok"] is False
+     assert back["ok"] is True
+     assert state.pack_count == 1
+     assert printed == {"ok": True, "cmd": "test_device", "device": "printer", "printed": True,
+                        "simulated": True}
+     assert rig.saved()["scale_kind"] == "simulated"
+     assert rig.saved()["scale_port"] == "/dev/ttyUSB7"
++
++
++# --- telemetry for the ERP (Task 5) -------------------------------------------------------------
++
++
++def test_the_telemetry_reports_backlog_device_states_and_version(tmp_path):
++    from importlib.metadata import version
++
++    rig = DeviceRig(tmp_path, scale_choice=DeviceChoice("serial", "/dev/ttyUSB3"))
++    rig.service.tick()
++    rig.store.count_unsynced = lambda: 4
++
++    assert rig.service.telemetry() == {
++        "sync_pending": 4,
++        "scale_state": "not_found",
++        "printer_state": "simulated",
++        "software_version": version("packstation"),
++    }
++
++
++def test_the_telemetry_holds_no_port_reason_or_operator(tmp_path):
++    rig = DeviceRig(tmp_path, scale_choice=DeviceChoice("serial", "/dev/ttyUSB3"))
++    rig.service.tick()
++
++    text = json.dumps(rig.service.telemetry())
++
++    assert "/dev/" not in text
++    assert "Nothing connected" not in text
++    assert set(rig.service.telemetry()) == {
++        "sync_pending",
++        "scale_state",
++        "printer_state",
++        "software_version",
++    }
++
++
++def test_before_the_first_poll_the_telemetry_has_no_device_states(tmp_path):
++    rig = DeviceRig(tmp_path)
++    service = rig.new_service()
++
++    telemetry = service.telemetry()
++
++    assert "scale_state" not in telemetry and "printer_state" not in telemetry
++    assert telemetry["sync_pending"] == 0
++
++
++def test_the_telemetry_never_waits_for_the_service_lock(tmp_path):
++    rig = DeviceRig(tmp_path)
++    rig.service.tick()
++    held, release = threading.Event(), threading.Event()
++
++    def hold():
++        with rig.service._lock:
++            held.set()
++            release.wait(5)
++
++    holder = threading.Thread(target=hold)
++    holder.start()
++    held.wait(5)
++    try:
++        result = {}
++        reader = threading.Thread(target=lambda: result.update(rig.service.telemetry()))
++        reader.start()
++        reader.join(1)
++        assert not reader.is_alive()
++        assert result["printer_state"] == "simulated"
++    finally:
++        release.set()
++        holder.join()
+diff --git a/tests/test_sync.py b/tests/test_sync.py
+index b865f03..151e25c 100644
+--- a/tests/test_sync.py
++++ b/tests/test_sync.py
+@@ -998,10 +998,114 @@ def test_an_erp_without_update_label_keeps_labels_pending_and_logs_once(
+ def test_labels_pending_across_a_restart_are_sent_by_the_next_worker(erp, store, tmp_path):
+     carton = close_carton(store)
+     SyncWorker(store, make_config(tmp_path, erp.url)).push_pending()
+     store.mark_printed(carton.id)
+     reopened = CartonStore(tmp_path / "station.db", station_code="S1")
+ 
+     SyncWorker(reopened, make_config(tmp_path, erp.url)).push_pending()
+ 
+     assert len(erp.label_requests()) == 1
+     assert reopened.labels_to_sync() == []
++
++
++# --- telemetry on the config pull (Task 5) ------------------------------------------------------
++
++
++def config_queries(erp):
++    """The query of every config pull the fake ERP saw."""
++    from urllib.parse import parse_qs, urlsplit
++
++    return [
++        parse_qs(urlsplit(path).query)
++        for path, _, _ in erp.requests
++        if urlsplit(path).path.endswith("get_station_config")
++    ]
++
++
++TELEMETRY = {
++    "sync_pending": 3,
++    "scale_state": "connected",
++    "printer_state": "not_found",
++    "software_version": "0.1.0",
++}
++
++
++def test_the_config_pull_carries_the_station_telemetry(erp, store, tmp_path):
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    assert worker.pull_config().item == "RICE-1KG"
++
++    assert config_queries(erp) == [
++        {
++            "sync_pending": ["3"],
++            "scale_state": ["connected"],
++            "printer_state": ["not_found"],
++            "software_version": ["0.1.0"],
++        }
++    ]
++
++
++def test_telemetry_adds_no_request(erp, store, tmp_path):
++    erp.operators_message = {"operators": [], "hashing": {}}
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    worker.pull_config()
++
++    paths = [path.split("?")[0].rsplit(".", 1)[-1] for path, _, _ in erp.requests]
++    assert paths == ["get_station_config", "get_station_operators"]
++    assert erp.requests[1][2] == {}
++
++
++def test_an_old_erp_app_that_ignores_the_telemetry_still_gives_the_config(erp, store, tmp_path):
++    # The fake ERP, like an app without telemetry, ignores the extra query values.
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: dict(TELEMETRY))
++
++    assert worker.pull_config_now() is True
++    assert store.get_item_config()["item"] == "RICE-1KG"
++    assert worker.last_attempt_succeeded is True
++
++
++def test_without_a_telemetry_source_the_pull_sends_no_query(erp, store, tmp_path):
++    worker = SyncWorker(store, make_config(tmp_path, erp.url))
++
++    worker.pull_config()
++
++    assert erp.requests[0][0] == "/api/method/ob_packstation.api.get_station_config"
++
++
++def test_a_failing_telemetry_source_never_stops_the_pull(erp, store, tmp_path, caplog):
++    def broken():
++        raise RuntimeError("token key:secret leaked")
++
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=broken)
++
++    assert worker.pull_config().item == "RICE-1KG"
++    assert config_queries(erp) == [{}]
++    assert "secret" not in caplog.text
++
++
++def test_only_known_well_formed_telemetry_is_sent(erp, store, tmp_path):
++    values = {
++        "sync_pending": True,
++        "scale_state": "x" * 500,
++        "printer_state": None,
++        "software_version": 1.5,
++        "port": "/dev/ttyUSB0",
++        "operator": "Asha",
++    }
++    worker = SyncWorker(store, make_config(tmp_path, erp.url), telemetry=lambda: values)
++
++    worker.pull_config()
++
++    assert config_queries(erp) == [{"scale_state": ["x" * 64]}]
++
++
++def test_a_negative_or_fractional_backlog_is_not_sent(erp, store, tmp_path):
++    for count in (-1, 2.5, "3"):
++        erp.requests.clear()
++        worker = SyncWorker(
++            store,
++            make_config(tmp_path, erp.url),
++            telemetry=lambda count=count: {"sync_pending": count},
++        )
++        worker.pull_config()
++        assert config_queries(erp) == [{}], count

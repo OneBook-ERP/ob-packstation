@@ -1,0 +1,1177 @@
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index bfa5616..d4cfc37 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -1,16 +1,16 @@
+ from zoneinfo import ZoneInfo
+ 
+ import frappe
+ from frappe import _
+ from frappe.exceptions import DuplicateEntryError
+ from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
+ 
+-from ob_packstation import credentials, stock_posting
++from ob_packstation import credentials, shift_run, stock_posting
+ 
+ LOOKUP_FIELDS = [
+ 	"name",
+ 	"item",
+ 	"pack_count",
+ 	"qty",
+ 	"total_weight_grams",
+ 	"closed_at",
+@@ -219,18 +219,20 @@ def receive_carton(carton) -> dict:
+ 	validate_payload(payload)
+ 	if payload.get("station_code") != station.station_code:
+ 		raise frappe.PermissionError(_("Carton belongs to another pack station"))
+ 	if not frappe.db.exists("Item", payload["item"]):
+ 		frappe.throw(_("Item {0} does not exist").format(payload["item"]), frappe.ValidationError)
+ 	code = payload["carton_code"]
+ 	created = not carton_exists(code) and insert_carton(payload, station)
+ 	if created:
+-		# Only marks the carton Pending (posting on) and queues the job to start after commit.
+-		stock_posting.enqueue_posting(code)
++		# A Shift Close station's carton goes to its Shift Run and is never posted one by one;
++		# any other only gets marked Pending (posting on) and queued to start after commit.
++		if not shift_run.receive_into_run(code):
++			stock_posting.enqueue_posting(code)
+ 	if not created:
+ 		validate_owner(code, station)
+ 		if payload.get("label_status") is not None:
+ 			# The first post's reply was lost and the label was done since: record it now. A
+ 			# contradiction is noted for review but never refuses the carton itself.
+ 			apply_label(code, read_label(*(payload.get(key) for key in LABEL_KEYS)), refuse_conflict=False)
+ 	touch_station(station)
+ 	return {
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.js b/ob_packstation/pack_station/doctype/carton/carton.js
+index cc2c890..05e5d3f 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.js
++++ b/ob_packstation/pack_station/doctype/carton/carton.js
+@@ -6,16 +6,17 @@
+ 	const STOCK_COLOURS = {
+ 		"Not Applicable": "gray",
+ 		Pending: "blue",
+ 		Draft: "orange",
+ 		Posted: "green",
+ 		Failed: "red",
+ 		Held: "orange",
+ 		Cancelled: "gray",
++		"Awaiting Shift Close": "blue",
+ 	};
+ 	const esc = (value) => frappe.utils.escape_html(value == null ? "" : String(value));
+ 
+ 	// One headline (the form shows one): posting on or off with mode and basis, then the links.
+ 	function stock_headline(frm) {
+ 		const onload = frm.doc.__onload || {};
+ 		const posting = onload.posting;
+ 		const lines = [];
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.py b/ob_packstation/pack_station/doctype/carton/carton.py
+index c1a99f0..5253f63 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.py
++++ b/ob_packstation/pack_station/doctype/carton/carton.py
+@@ -30,17 +30,19 @@ STOCK_FIELDS = [
+ 	"stock_entry",
+ 	"stock_mode_used",
+ 	"stock_error",
+ 	"stock_posted_at",
+ 	"stock_attempts",
+ 	"cancelled_stock_entry",
+ ]
+ # The only fields the posting job may change. A manager may pin the last three before posting.
+-STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]
++# Set by the server when the carton joins a Shift Run (see ob_packstation.shift_run).
++SHIFT_FIELDS = ["shift_run", "late_for_shift"]
++STOCK_POSTING_FIELDS = [*STOCK_FIELDS, *SHIFT_FIELDS, "work_order", "warehouse", "company"]
+ # Stock statuses with a Stock Entry behind them: the carton's stock context is fixed.
+ POSTED_STATUSES = ("Draft", "Posted")
+ 
+ 
+ class Carton(Document):
+ 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
+ 
+ 	def onload(self):
+@@ -51,16 +53,24 @@ class Carton(Document):
+ 		self.set_onload("serial_no", frappe.db.exists("Serial No", self.name) or None)
+ 
+ 	def before_insert(self):
+ 		"""A new carton has no stock posting yet, whatever the caller sent."""
+ 		self.stock_status = "Not Applicable"
+ 		for field in STOCK_FIELDS[1:]:
+ 			self.set(field, 0 if field == "stock_attempts" else None)
+ 
++	def on_update(self):
++		"""A carton voided (or restored) while it sits in a Shift Run changes that run's totals."""
++		before = self.get_doc_before_save()
++		if self.shift_run and before and before.status != self.status:
++			from ob_packstation.shift_run import refresh_totals
++
++			refresh_totals(self.shift_run)
++
+ 	def validate(self):
+ 		self.validate_quantity()
+ 		self.validate_totals()
+ 		self.validate_sequences()
+ 		self.validate_unchanged()
+ 
+ 	def validate_totals(self):
+ 		expected_total = sum(pack.weight_grams or 0 for pack in self.packs)
+@@ -106,17 +116,17 @@ class Carton(Document):
+ 		]
+ 		if self.pack_rows(self) != self.pack_rows(before):
+ 			changed.append("packs")
+ 		if (before.label_status or "Pending") != "Pending":
+ 			changed += self.changed_fields(before, LABEL_FIELDS)
+ 		if self.flags.stock_posting:
+ 			changed += self.changed_fields(before, self.data_fieldnames(), exclude=STOCK_POSTING_FIELDS)
+ 		else:
+-			changed += self.changed_fields(before, STOCK_FIELDS)
++			changed += self.changed_fields(before, [*STOCK_FIELDS, *SHIFT_FIELDS])
+ 			if before.stock_entry or before.stock_status in POSTED_STATUSES:
+ 				changed += self.changed_fields(before, ["status", "work_order", "warehouse", "company"])
+ 		if changed:
+ 			changed = list(dict.fromkeys(changed))
+ 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+ 
+ 	def changed_fields(self, before, fields, exclude=()):
+ 		return [
+diff --git a/ob_packstation/pack_station/doctype/shift_run/__init__.py b/ob_packstation/pack_station/doctype/shift_run/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/shift_run/shift_run.js b/ob_packstation/pack_station/doctype/shift_run/shift_run.js
+new file mode 100644
+index 0000000..92119b8
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run/shift_run.js
+@@ -0,0 +1,11 @@
++// Shift Run form: everything is computed by the server; the supervisor enters the input kg.
++frappe.ui.form.on("Shift Run", {
++	refresh(frm) {
++		frm.set_intro(
++			frm.doc.status === "Open"
++				? __("Cartons from this line's stations are added here as they arrive.")
++				: "",
++			"blue"
++		);
++	},
++});
+diff --git a/ob_packstation/pack_station/doctype/shift_run/shift_run.json b/ob_packstation/pack_station/doctype/shift_run/shift_run.json
+new file mode 100644
+index 0000000..1cd3dc7
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run/shift_run.json
+@@ -0,0 +1,71 @@
++{
++ "doctype": "DocType",
++ "name": "Shift Run",
++ "module": "Pack Station",
++ "creation": "2026-12-10 12:00:00.000000",
++ "modified": "2026-12-10 12:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "in_create": 1,
++ "field_order": [
++  "line",
++  "shift",
++  "shift_date",
++  "status",
++  "run_key",
++  "balance_section",
++  "input_kg",
++  "output_kg",
++  "scrap_kg",
++  "column_break_balance",
++  "io_ratio",
++  "standard_ratio",
++  "variance_kg",
++  "variance_pct",
++  "counts_section",
++  "cartons",
++  "pieces",
++  "error",
++  "items_section",
++  "items",
++  "operators_section",
++  "operators"
++ ],
++ "fields": [
++  {"fieldname": "line", "fieldtype": "Link", "label": "Line", "options": "Workstation", "reqd": 1, "set_only_once": 1, "in_list_view": 1, "in_standard_filter": 1, "search_index": 1},
++  {"fieldname": "shift", "fieldtype": "Data", "label": "Shift", "reqd": 1, "set_only_once": 1, "in_list_view": 1, "in_standard_filter": 1},
++  {"fieldname": "shift_date", "fieldtype": "Date", "label": "Shift Date", "reqd": 1, "set_only_once": 1, "in_list_view": 1, "in_standard_filter": 1, "search_index": 1, "description": "A shift that crosses midnight is dated the day it started"},
++  {"fieldname": "status", "fieldtype": "Select", "label": "Status", "options": "Open\nClosed\nPosting\nPosted\nFailed", "default": "Open", "read_only": 1, "in_list_view": 1, "in_standard_filter": 1, "search_index": 1},
++  {"fieldname": "run_key", "fieldtype": "Data", "label": "Run Key", "unique": 1, "hidden": 1, "read_only": 1, "no_copy": 1, "description": "Line, shift and date: the database keeps one run for each"},
++  {"fieldname": "balance_section", "fieldtype": "Section Break", "label": "Material Balance"},
++  {"fieldname": "input_kg", "fieldtype": "Float", "label": "Input kg", "precision": "3", "description": "Foil put into the line this shift, entered by the supervisor"},
++  {"fieldname": "output_kg", "fieldtype": "Float", "label": "Output kg", "precision": "3", "read_only": 1, "description": "Weighed kg of all cartons in this run"},
++  {"fieldname": "scrap_kg", "fieldtype": "Float", "label": "Scrap kg", "precision": "3", "read_only": 1, "description": "Derived: input minus output. Includes unpacked containers and rejects"},
++  {"fieldname": "column_break_balance", "fieldtype": "Column Break"},
++  {"fieldname": "io_ratio", "fieldtype": "Float", "label": "Input to Output Ratio", "precision": "3", "read_only": 1},
++  {"fieldname": "standard_ratio", "fieldtype": "Float", "label": "Standard Ratio", "precision": "3", "read_only": 1, "description": "The item standards weighted by output kg"},
++  {"fieldname": "variance_kg", "fieldtype": "Float", "label": "Variance kg", "precision": "3", "read_only": 1, "description": "Input above (or below) what the standard allows for this output"},
++  {"fieldname": "variance_pct", "fieldtype": "Percent", "label": "Variance %", "precision": "2", "read_only": 1},
++  {"fieldname": "counts_section", "fieldtype": "Section Break", "label": "Counts"},
++  {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "read_only": 1, "in_list_view": 1},
++  {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "read_only": 1, "in_list_view": 1, "description": "Derived from pack counts"},
++  {"fieldname": "error", "fieldtype": "Small Text", "label": "Error", "read_only": 1},
++  {"fieldname": "items_section", "fieldtype": "Section Break", "label": "Items"},
++  {"fieldname": "items", "fieldtype": "Table", "label": "Items", "options": "Shift Run Item"},
++  {"fieldname": "operators_section", "fieldtype": "Section Break", "label": "Operators"},
++  {"fieldname": "operators", "fieldtype": "Table", "label": "Operators", "options": "Shift Run Operator", "read_only": 1}
++ ],
++ "permissions": [
++  {"role": "System Manager", "read": 1, "write": 1, "report": 1, "export": 1, "print": 1},
++  {"role": "Pack Station Manager", "read": 1, "write": 1, "report": 1, "export": 1, "print": 1},
++  {"role": "Pack Station User", "read": 1, "report": 1, "print": 1}
++ ],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": [],
++ "autoname": "SR-.YYYY.-.#####",
++ "naming_rule": "Expression (old style)",
++ "title_field": "line",
++ "track_changes": 1
++}
+diff --git a/ob_packstation/pack_station/doctype/shift_run/shift_run.py b/ob_packstation/pack_station/doctype/shift_run/shift_run.py
+new file mode 100644
+index 0000000..2579db3
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run/shift_run.py
+@@ -0,0 +1,12 @@
++from frappe.model.document import Document
++
++from ob_packstation.shift_run import apply_balance, run_key
++
++
++class ShiftRun(Document):
++	"""One line's tally for one shift. Created and totalled by the server as cartons arrive."""
++
++	def validate(self):
++		# The unique key behind "one run per line, shift and date", whoever creates the run.
++		self.run_key = run_key(self.line, self.shift, self.shift_date)
++		apply_balance(self)
+diff --git a/ob_packstation/pack_station/doctype/shift_run_item/__init__.py b/ob_packstation/pack_station/doctype/shift_run_item/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json
+new file mode 100644
+index 0000000..1fa132f
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json
+@@ -0,0 +1,36 @@
++{
++ "doctype": "DocType",
++ "name": "Shift Run Item",
++ "module": "Pack Station",
++ "creation": "2026-12-10 12:00:00.000000",
++ "modified": "2026-12-10 12:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "istable": 1,
++ "field_order": [
++  "item",
++  "cartons",
++  "pieces",
++  "net_kg",
++  "input_kg_allocated",
++  "work_order",
++  "job_card",
++  "stock_entry"
++ ],
++ "fields": [
++  {"fieldname": "item", "fieldtype": "Link", "label": "Item", "options": "Item", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "in_list_view": 1, "read_only": 1, "description": "Derived from the pack count and items per pack"},
++  {"fieldname": "net_kg", "fieldtype": "Float", "label": "Output kg", "precision": "3", "in_list_view": 1, "read_only": 1, "description": "Weighed kg of the cartons"},
++  {"fieldname": "input_kg_allocated", "fieldtype": "Float", "label": "Input kg Allocated", "precision": "3", "in_list_view": 1},
++  {"fieldname": "work_order", "fieldtype": "Link", "label": "Work Order", "options": "Work Order", "read_only": 1, "no_copy": 1},
++  {"fieldname": "job_card", "fieldtype": "Link", "label": "Job Card", "options": "Job Card", "read_only": 1, "no_copy": 1},
++  {"fieldname": "stock_entry", "fieldtype": "Link", "label": "Stock Entry", "options": "Stock Entry", "read_only": 1, "no_copy": 1}
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": []
++}
+diff --git a/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.py b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.py
+new file mode 100644
+index 0000000..57f8991
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class ShiftRunItem(Document):
++	pass
+diff --git a/ob_packstation/pack_station/doctype/shift_run_operator/__init__.py b/ob_packstation/pack_station/doctype/shift_run_operator/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.json b/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.json
+new file mode 100644
+index 0000000..6fb8812
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.json
+@@ -0,0 +1,32 @@
++{
++ "doctype": "DocType",
++ "name": "Shift Run Operator",
++ "module": "Pack Station",
++ "creation": "2026-12-10 12:00:00.000000",
++ "modified": "2026-12-10 12:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "istable": 1,
++ "field_order": [
++  "operator",
++  "employee",
++  "cartons",
++  "pieces",
++  "first_carton_at",
++  "last_carton_at"
++ ],
++ "fields": [
++  {"fieldname": "operator", "fieldtype": "Link", "label": "Operator", "options": "Pack Operator", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "employee", "fieldtype": "Link", "label": "Employee", "options": "Employee", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "in_list_view": 1, "read_only": 1},
++  {"fieldname": "first_carton_at", "fieldtype": "Datetime", "label": "First Carton", "read_only": 1},
++  {"fieldname": "last_carton_at", "fieldtype": "Datetime", "label": "Last Carton", "read_only": 1, "description": "Time worked is derived from the first and last carton, not from logins"}
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": []
++}
+diff --git a/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.py b/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.py
+new file mode 100644
+index 0000000..57b7aff
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/shift_run_operator/shift_run_operator.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class ShiftRunOperator(Document):
++	pass
+diff --git a/ob_packstation/shift_run.py b/ob_packstation/shift_run.py
+index 125c669..d1bd598 100644
+--- a/ob_packstation/shift_run.py
++++ b/ob_packstation/shift_run.py
+@@ -1,19 +1,31 @@
+ """Shift Run: shift lookup and the input to output standard.
+ 
+ The shift list and the standards live in Pack Station Settings."""
+ 
+ from datetime import timedelta
+ 
+ import frappe
+ from frappe import _
+-from frappe.utils import get_datetime, get_time
++from frappe.exceptions import DuplicateEntryError, UniqueValidationError
++from frappe.utils import flt, get_datetime, get_time, getdate, now_datetime
+ 
+-from ob_packstation.stock_posting import get_settings
++from ob_packstation.stock_posting import (
++	HELD,
++	SHIFT_CLOSE,
++	HoldCarton,
++	effective_mode,
++	error_text,
++	get_settings,
++	get_station,
++	is_retryable,
++	record,
++	station_row,
++)
+ 
+ DAY_SECONDS = 24 * 3600
+ DEFAULT_IO_RATIO = 1.15
+ DEFAULT_SCRAP_ITEM = "Aluminium Scrap"
+ 
+ 
+ def apply_defaults(settings):
+ 	"""Give unset values their documented defaults: a Single saved before a field existed loads it as None."""
+@@ -93,8 +105,286 @@ def get_io_ratio(item: str) -> float:
+ 	for row in settings.get("item_standards") or []:
+ 		if row.item == item:
+ 			return float(row.ratio)
+ 	return float(settings.default_io_ratio)
+ 
+ 
+ def get_scrap_item() -> str:
+ 	return apply_defaults(get_settings()).scrap_item
++
++
++# -- Shift Run: assignment of cartons and live totals ---------------------------------------------
++
++RUN = "Shift Run"
++OPEN = "Open"
++AWAITING = "Awaiting Shift Close"
++SAVEPOINT = "ob_packstation_shift_run"
++KG_PRECISION = 3
++
++
++def run_key(line: str, shift: str, shift_date) -> str:
++	"""The database keeps one run per key (a unique column): this is what makes concurrent
++	assignments safe."""
++	return f"{line}|{shift}|{getdate(shift_date)}"
++
++
++def find_run(key: str):
++	"""The run with this key (name, status), read with a locking read.
++
++	A plain read at REPEATABLE READ shows the transaction's own snapshot, which cannot contain a run
++	another process committed after it started; a locking read sees the latest committed row (and
++	waits for a run another transaction is still inserting)."""
++	return frappe.db.get_value(RUN, {"run_key": key}, ["name", "status"], as_dict=True, for_update=True)
++
++
++def get_or_create_run(line: str, shift: str, shift_date):
++	"""(name, status) of the run for this line, shift and date, creating it when none exists.
++
++	Two processes may both find none and both insert: the unique run key refuses the second insert, and
++	the loser takes the run the winner created (a locking re-read, see find_run)."""
++	key = run_key(line, shift, shift_date)
++	row = find_run(key)
++	if row:
++		return row
++	frappe.db.savepoint(SAVEPOINT)
++	try:
++		document = frappe.get_doc(
++			{"doctype": RUN, "line": line, "shift": shift, "shift_date": getdate(shift_date), "run_key": key}
++		).insert(ignore_permissions=True)
++	except (DuplicateEntryError, UniqueValidationError):
++		frappe.db.rollback(save_point=SAVEPOINT)
++		frappe.local.message_log = []
++		row = find_run(key)
++		if not row:
++			raise
++		return row
++	return frappe._dict(name=document.name, status=document.status)
++
++
++def line_of(carton) -> str:
++	station = frappe.db.get_value("Pack Station", carton.station, ["station_code", "workstation"], as_dict=True)
++	line = station.workstation if station else None
++	if not line:
++		frappe.throw(
++			_("Station {0} has no line: set its Workstation to use Shift Close").format(
++				(station and station.get("station_code")) or carton.station
++			)
++		)
++	return line
++
++
++def open_run_for_late_carton(line: str):
++	"""The line's run for the current shift when it is open (created when missing), else the line's
++	newest open run; None when the line has no open run."""
++	shift, shift_date = get_shift_for(now_datetime())
++	run = get_or_create_run(line, shift, shift_date)
++	if run.status == OPEN:
++		return run
++	rows = frappe.get_all(
++		RUN,
++		filters={"line": line, "status": OPEN},
++		fields=["name", "status"],
++		order_by="shift_date desc, creation desc",
++		limit=1,
++	)
++	return find_run_by_name(rows[0].name) if rows else None
++
++
++def find_run_by_name(name: str):
++	return frappe.db.get_value(RUN, name, ["name", "status"], as_dict=True, for_update=True)
++
++
++def assign_to_shift_run(carton) -> str:
++	"""Put a carton in the run of its line, shift and date; the run's name.
++
++	The run is the one for the shift the carton was closed in. When that run is no longer open
++	(the supervisor closed it) the carton is late: it goes to the line's current open run and is
++	flagged late_for_shift; it is never lost and the closed run is left untouched. Raises a
++	ValidationError when the station has no line, no shift covers the time, or the line has no open
++	run to take a late carton."""
++	line = line_of(carton)
++	shift, shift_date = get_shift_for(carton.closed_at)
++	run = get_or_create_run(line, shift, shift_date)
++	late = 0
++	if run.status != OPEN:
++		late = 1
++		run = open_run_for_late_carton(line)
++		if not run:
++			frappe.throw(
++				_("The {0} run of {1} for line {2} is closed and the line has no open run").format(
++					shift, shift_date, line
++				)
++			)
++	frappe.db.set_value(
++		"Carton", carton.name, {"shift_run": run.name, "late_for_shift": late}, update_modified=False
++	)
++	carton.shift_run, carton.late_for_shift = run.name, late
++	refresh_totals(run.name)
++	return run.name
++
++
++def balance(input_kg, kg_by_item: dict) -> dict:
++	"""Output, scrap, ratio and variance for an input and the weighed kg of each item.
++
++	Scrap is derived (input minus output); nothing is derived until an input is entered. The standard
++	ratio is the item standards weighted by output kg; the variance is the input above (below) what
++	the standard allows for the output, in kg and in percent of that allowance."""
++	output = flt(sum(kg_by_item.values()), KG_PRECISION)
++	standard = (
++		sum(kg * get_io_ratio(item) for item, kg in kg_by_item.items()) / output
++		if output
++		else get_io_ratio(None)
++	)
++	values = {
++		"output_kg": output,
++		"standard_ratio": flt(standard, KG_PRECISION),
++		"scrap_kg": 0,
++		"io_ratio": 0,
++		"variance_kg": 0,
++		"variance_pct": 0,
++	}
++	input_kg = flt(input_kg)
++	if input_kg > 0 and output > 0:
++		allowed = output * standard
++		values.update(
++			scrap_kg=flt(input_kg - output, KG_PRECISION),
++			io_ratio=flt(input_kg / output, KG_PRECISION),
++			variance_kg=flt(input_kg - allowed, KG_PRECISION),
++			variance_pct=flt((input_kg - allowed) / allowed * 100, 2),
++		)
++	return values
++
++
++def apply_balance(run):
++	"""Set the derived balance fields of a Shift Run document from its input kg and item rows."""
++	kg_by_item = {}
++	for row in run.get("items") or []:
++		kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
++	run.update(balance(run.get("input_kg"), kg_by_item))
++
++
++def carton_totals(run: str):
++	"""Per item and per operator totals of the run's closed cartons: (items, operators).
++
++	Locking reads, so cartons another process committed since this transaction began are counted
++	(see find_run)."""
++	items = frappe.db.sql(
++		"""select item, count(*) as cartons, coalesce(sum(qty), 0) as pieces,
++			coalesce(sum(total_weight_grams), 0) as grams
++		from `tabCarton` where shift_run = %s and status = 'Closed'
++		group by item order by item for update""",
++		run,
++		as_dict=True,
++	)
++	operators = frappe.db.sql(
++		"""select operator, count(*) as cartons, coalesce(sum(qty), 0) as pieces,
++			min(closed_at) as first_carton_at, max(closed_at) as last_carton_at
++		from `tabCarton` where shift_run = %s and status = 'Closed' and operator is not null
++		group by operator order by operator for update""",
++		run,
++		as_dict=True,
++	)
++	return items, operators
++
++
++def refresh_totals(run: str):
++	"""Recount the run from its cartons and store the totals, the item and operator rows and the
++	balance. Locks the run first, so concurrent receipts are counted one after the other.
++
++	Item rows keep what a close recorded on them (allocated input, Work Order, Job Card, Stock
++	Entry); a row whose item has no carton any more is zeroed, not removed."""
++	state = frappe.db.get_value(RUN, run, ["name", "input_kg"], as_dict=True, for_update=True)
++	if not state:
++		frappe.throw(_("Shift Run {0} not found").format(run))
++	items, operators = carton_totals(run)
++	rows = {
++		row.item: row.name
++		for row in frappe.db.sql(
++			"select name, item from `tabShift Run Item` where parent = %s for update", run, as_dict=True
++		)
++	}
++	for item in set(rows) - {row.item for row in items}:
++		frappe.db.set_value(
++			"Shift Run Item", rows[item], {"cartons": 0, "pieces": 0, "net_kg": 0}, update_modified=False
++		)
++	for row in items:
++		values = {"cartons": row.cartons, "pieces": row.pieces, "net_kg": flt(row.grams / 1000, KG_PRECISION)}
++		if row.item in rows:
++			frappe.db.set_value("Shift Run Item", rows[row.item], values, update_modified=False)
++		else:
++			add_child_row(run, "items", "Shift Run Item", {"item": row.item, **values})
++	frappe.db.delete("Shift Run Operator", {"parent": run})
++	for row in operators:
++		add_child_row(
++			run,
++			"operators",
++			"Shift Run Operator",
++			{
++				"operator": row.operator,
++				"employee": frappe.db.get_value("Pack Operator", row.operator, "employee"),
++				"cartons": row.cartons,
++				"pieces": row.pieces,
++				"first_carton_at": row.first_carton_at,
++				"last_carton_at": row.last_carton_at,
++			},
++		)
++	kg_by_item = {row.item: flt(row.grams / 1000, KG_PRECISION) for row in items}
++	values = {
++		"cartons": sum(row.cartons for row in items),
++		"pieces": sum(row.pieces for row in items),
++		**balance(state.input_kg, kg_by_item),
++	}
++	frappe.db.set_value(RUN, run, values)
++
++
++def add_child_row(run: str, fieldname: str, doctype: str, values: dict):
++	"""Insert a child row directly: the run document itself is not loaded, so a stale copy of it
++	(read before the lock) can never overwrite what another receipt stored."""
++	idx = (frappe.db.sql("select coalesce(max(idx), 0) from `tab%s` where parent = %%s" % doctype, run)[0][0]) + 1
++	frappe.get_doc(
++		{
++			"doctype": doctype,
++			"parent": run,
++			"parenttype": RUN,
++			"parentfield": fieldname,
++			"idx": idx,
++			**values,
++		}
++	).db_insert()
++
++
++def shift_close_values(carton) -> dict:
++	"""Assign a carton of a Shift Close station and give the Carton values to store: Awaiting Shift
++	Close with its run. A carton that cannot be assigned is Held (HoldCarton) with the reason."""
++	try:
++		run = assign_to_shift_run(carton)
++	except frappe.ValidationError as error:
++		raise HoldCarton(error_text(error)) from error
++	return {
++		"stock_status": AWAITING,
++		"stock_error": None,
++		"shift_run": run,
++		"late_for_shift": carton.late_for_shift,
++	}
++
++
++def receive_into_run(code: str) -> bool:
++	"""Called when a carton is received: a carton of a Shift Close station is assigned to its run
++	(True), anything else is left to the posting engine (False).
++
++	The carton is always kept: a carton that cannot be assigned is Held with the reason, never
++	refused. Deadlocks and lock timeouts are re-raised so the station's post is run again whole."""
++	settings = get_settings()
++	carton = frappe.get_doc("Carton", code)
++	if effective_mode(station_row(carton, get_station(carton.station)), settings) != SHIFT_CLOSE:
++		return False
++	frappe.db.savepoint(f"{SAVEPOINT}_receive")
++	try:
++		values = shift_close_values(carton)
++	except Exception as error:
++		if is_retryable(error):
++			raise
++		frappe.db.rollback(save_point=f"{SAVEPOINT}_receive")
++		frappe.local.message_log = []
++		values = {"stock_status": HELD, "stock_error": error_text(error), "shift_run": None, "late_for_shift": 0}
++	record(code, values)
++	return True
+diff --git a/ob_packstation/stock_posting.py b/ob_packstation/stock_posting.py
+index 805dfd8..f07a33d 100644
+--- a/ob_packstation/stock_posting.py
++++ b/ob_packstation/stock_posting.py
+@@ -5,16 +5,17 @@ from functools import partial
+ 
+ import frappe
+ from frappe import _, _lt
+ from frappe.query_builder.functions import Sum
+ from frappe.utils import add_to_date, cint, cstr, flt, get_datetime, now_datetime, strip_html_tags
+ 
+ RECEIVE = "Receive Finished Goods"
+ COMPLETE = "Complete Work Order"
++SHIFT_CLOSE = "Shift Close"
+ SITE_DEFAULT = "Use Site Default"
+ CARTON = "Carton"
+ 
+ 
+ def get_settings():
+ 	"""The site's Pack Station Settings (defaults apply until a manager saves them).
+ 
+ 	Read from the database, not the shared document cache: one small Singles query, and the posting
+@@ -394,16 +395,21 @@ def make_entry(carton, settings) -> dict:
+ 
+ 	The oldest Work Order with room is picked even when ERPNext then refuses it, for example
+ 	because its Job Cards have not reported the quantity yet: such a Work Order holds up the item's
+ 	cartons (Failed with ERPNext's message) until its Job Cards are completed or a manager pins
+ 	another Work Order on the cartons."""
+ 	station = get_station(carton.station)
+ 	row = station_row(carton, station)
+ 	mode = effective_mode(row, settings)
++	if mode == SHIFT_CLOSE:
++		# Never posted one by one: the carton waits in its Shift Run, which posts at close.
++		from ob_packstation.shift_run import shift_close_values
++
++		return shift_close_values(carton)
+ 	basis = effective_basis(row, settings)
+ 	validate_item_posting(carton.item, mode, basis)
+ 	item = frappe.db.get_value(
+ 		"Item", carton.item, ["stock_uom", "variant_of", "has_serial_no", "is_stock_item"], as_dict=True
+ 	)
+ 	if not cint(item.is_stock_item):
+ 		frappe.throw(_("Item {0} is not a stock item").format(carton.item))
+ 	factor = 1.0 if basis == CARTON else posting_conversion(carton.item, item, basis)
+diff --git a/ob_packstation/tests/test_shift_run.py b/ob_packstation/tests/test_shift_run.py
+new file mode 100644
+index 0000000..bf5aba3
+--- /dev/null
++++ b/ob_packstation/tests/test_shift_run.py
+@@ -0,0 +1,443 @@
++from unittest.mock import patch
++
++import frappe
++from frappe.exceptions import UniqueValidationError
++from frappe.tests import IntegrationTestCase
++from frappe.utils import now_datetime
++
++from ob_packstation import shift_run
++from ob_packstation.shift_run import assign_to_shift_run, get_shift_for, refresh_totals
++from ob_packstation.stock_posting import post_carton, repost_carton
++from ob_packstation.tests.test_stock_posting import PostingFixtures
++
++SHIFT_CLOSE = "Shift Close"
++AWAITING = "Awaiting Shift Close"
++SHIFTS = [
++	{"shift_name": "Day", "from_time": "06:00:00", "to_time": "14:00:00"},
++	{"shift_name": "Evening", "from_time": "14:00:00", "to_time": "22:00:00"},
++	{"shift_name": "Night", "from_time": "22:00:00", "to_time": "06:00:00"},
++]
++
++
++class ShiftRunFixtures(PostingFixtures):
++	"""PostingFixtures plus a line (Workstation), shifts around the clock and Shift Close as the site mode."""
++
++	def setUp(self):
++		super().setUp()
++		self.line = self.make_line("PSP Line 1")
++		frappe.db.set_value("Pack Station", self.station, "workstation", self.line)
++		self.settings_with_shifts(default_mode=SHIFT_CLOSE)
++
++	def make_line(self, name):
++		return frappe.get_doc({"doctype": "Workstation", "workstation_name": name}).insert().name
++
++	def settings_with_shifts(self, shifts=SHIFTS, **values):
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.set("shifts", [])
++		for shift in shifts:
++			settings.append("shifts", shift)
++		settings.update(values)
++		settings.save()
++
++	def make_operator(self, operator_id):
++		return (
++			frappe.get_doc(
++				{"doctype": "Pack Operator", "operator_id": operator_id, "full_name": operator_id}
++			)
++			.insert()
++			.name
++		)
++
++	def receive_at(self, closed_at, station="PSP1", user=None, **extra):
++		payload = {**self.payload(), "station_code": station, "closed_at": closed_at, **extra}
++		saved = self.user
++		self.user = user or self.user
++		try:
++			reply, calls = self.receive(payload)
++		finally:
++			self.user = saved
++		return reply["carton_code"], calls
++
++	def run_of(self, code):
++		return frappe.get_doc("Shift Run", self.carton(code).shift_run)
++
++	def runs(self):
++		return frappe.get_all("Shift Run", filters={"line": self.line}, pluck="name")
++
++
++class TestShiftRunAssignment(ShiftRunFixtures, IntegrationTestCase):
++	def test_carton_from_a_shift_close_station_is_assigned_and_never_posted(self):
++		self.enable()
++		code, calls = self.receive_at("2026-12-09 10:30:00")
++		self.assertEqual(calls, [])
++		carton = self.carton(code)
++		self.assertEqual(carton.stock_status, AWAITING)
++		self.assertFalse(carton.stock_entry)
++		self.assertFalse(carton.late_for_shift)
++		self.assertEqual(self.entries(code), [])
++		run = frappe.get_doc("Shift Run", carton.shift_run)
++		self.assertRegex(run.name, r"^SR-\d{4}-\d{5}$")
++		self.assertEqual(
++			(run.line, run.shift, str(run.shift_date), run.status), (self.line, "Day", "2026-12-09", "Open")
++		)
++
++	def test_assignment_does_not_need_posting_to_be_on(self):
++		code, calls = self.receive_at("2026-12-09 10:30:00")
++		self.assertEqual(calls, [])
++		self.assertEqual(self.carton(code).stock_status, AWAITING)
++		self.assertTrue(self.carton(code).shift_run)
++
++	def test_a_station_set_to_receive_is_not_touched(self):
++		self.enable()
++		frappe.db.set_value("Pack Station", self.station, "production_mode", "Receive Finished Goods")
++		code, calls = self.receive_at("2026-12-09 10:30:00")
++		self.assertEqual(len(calls), 1)
++		self.assertEqual(self.carton(code).stock_status, "Posted")
++		self.assertFalse(self.carton(code).shift_run)
++
++	def test_a_station_set_to_shift_close_overrides_the_site_mode(self):
++		self.enable(default_mode="Receive Finished Goods")
++		frappe.db.set_value("Pack Station", self.station, "production_mode", SHIFT_CLOSE)
++		code, calls = self.receive_at("2026-12-09 10:30:00")
++		self.assertEqual(calls, [])
++		self.assertEqual(self.carton(code).stock_status, AWAITING)
++
++	def test_the_engine_never_posts_a_shift_close_carton(self):
++		"""A carton marked Pending by some other path (post existing cartons, a repost) is intercepted."""
++		self.enable()
++		code, _ = self.receive_at("2026-12-09 10:30:00")
++		frappe.db.set_value("Carton", code, {"stock_status": "Pending", "shift_run": None})
++		self.assertEqual(post_carton(code), AWAITING)
++		self.assertEqual(self.entries(code), [])
++		self.assertTrue(self.carton(code).shift_run)
++
++	def test_one_run_per_line_shift_and_date_and_it_is_reused(self):
++		first, _ = self.receive_at("2026-12-09 07:00:00")
++		second, _ = self.receive_at("2026-12-09 13:59:59")
++		self.assertEqual(self.carton(first).shift_run, self.carton(second).shift_run)
++		self.assertEqual(len(self.runs()), 1)
++
++	def test_two_stations_on_one_line_share_a_run(self):
++		other_user = self.make_user("psp-station2@example.com")
++		self.make_station("PSP2", self.item, other_user)
++		frappe.db.set_value("Pack Station", "PSP2", "workstation", self.line)
++		first, _ = self.receive_at("2026-12-09 08:00:00")
++		second, _ = self.receive_at("2026-12-09 08:05:00", station="PSP2", user=other_user)
++		self.assertEqual(self.carton(first).shift_run, self.carton(second).shift_run)
++		self.assertEqual(self.run_of(first).cartons, 2)
++
++	def test_two_lines_get_two_runs(self):
++		other_user = self.make_user("psp-station2@example.com")
++		self.make_station("PSP2", self.item, other_user)
++		frappe.db.set_value("Pack Station", "PSP2", "workstation", self.make_line("PSP Line 2"))
++		first, _ = self.receive_at("2026-12-09 08:00:00")
++		second, _ = self.receive_at("2026-12-09 08:05:00", station="PSP2", user=other_user)
++		self.assertNotEqual(self.carton(first).shift_run, self.carton(second).shift_run)
++
++	def test_the_boundary_minute_belongs_to_the_shift_that_starts_then(self):
++		before, _ = self.receive_at("2026-12-09 13:59:59")
++		at, _ = self.receive_at("2026-12-09 14:00:00")
++		self.assertEqual(self.run_of(before).shift, "Day")
++		self.assertEqual(self.run_of(at).shift, "Evening")
++		self.assertNotEqual(self.carton(before).shift_run, self.carton(at).shift_run)
++
++	def test_a_night_shift_across_midnight_is_one_run_dated_the_day_it_started(self):
++		evening, _ = self.receive_at("2026-12-09 23:30:00")
++		after, _ = self.receive_at("2026-12-10 00:30:00")
++		edge, _ = self.receive_at("2026-12-10 05:59:59")
++		morning, _ = self.receive_at("2026-12-10 06:00:00")
++		self.assertEqual(self.carton(evening).shift_run, self.carton(after).shift_run)
++		self.assertEqual(self.carton(evening).shift_run, self.carton(edge).shift_run)
++		run = self.run_of(evening)
++		self.assertEqual((run.shift, str(run.shift_date)), ("Night", "2026-12-09"))
++		self.assertEqual(run.cartons, 3)
++		self.assertEqual(self.run_of(morning).shift, "Day")
++		self.assertEqual(str(self.run_of(morning).shift_date), "2026-12-10")
++
++	def test_totals_per_item_and_per_operator(self):
++		first, second = self.make_operator("SR-OP-1"), self.make_operator("SR-OP-2")
++		frappe.db.set_value("Pack Operator", second, "employee", None)
++		self.receive_at("2026-12-09 08:00:00", operator_id=first)
++		self.receive_at("2026-12-09 08:10:00", operator_id=first)
++		self.receive_at("2026-12-09 09:00:00", operator_id=second)
++		code, _ = self.receive_at("2026-12-09 09:30:00", operator_id=second)
++		run = self.run_of(code)
++		self.assertEqual((run.cartons, run.pieces), (4, 4 * 48))
++		self.assertAlmostEqual(run.output_kg, 4.0)
++		self.assertEqual(len(run.items), 1)
++		row = run.items[0]
++		self.assertEqual((row.item, row.cartons, row.pieces), (self.item, 4, 192))
++		self.assertAlmostEqual(row.net_kg, 4.0)
++		rows = {row.operator: row for row in run.operators}
++		self.assertEqual(set(rows), {first, second})
++		self.assertEqual((rows[first].cartons, rows[first].pieces), (2, 96))
++		self.assertEqual(str(rows[first].first_carton_at), "2026-12-09 08:00:00")
++		self.assertEqual(str(rows[first].last_carton_at), "2026-12-09 08:10:00")
++		self.assertEqual((rows[second].cartons, rows[second].pieces), (2, 96))
++
++	def test_totals_split_by_item(self):
++		other = self.make_item("PSP-OTHER", serial=0, rate=1)
++		self.add_row(other)
++		self.receive_at("2026-12-09 08:00:00")
++		self.receive_at("2026-12-09 08:01:00")
++		code, _ = self.receive_at("2026-12-09 08:02:00", item=other)
++		run = self.run_of(code)
++		self.assertEqual({row.item: row.cartons for row in run.items}, {self.item: 2, other: 1})
++		self.assertEqual(run.cartons, 3)
++
++	def test_a_voided_carton_leaves_the_totals(self):
++		first, _ = self.receive_at("2026-12-09 08:00:00")
++		second, _ = self.receive_at("2026-12-09 08:01:00")
++		frappe.db.set_value("Carton", second, "status", "Voided")
++		run = frappe.get_doc("Shift Run", self.carton(first).shift_run)
++		refresh_totals(run.name)
++		run.reload()
++		self.assertEqual((run.cartons, run.pieces), (1, 48))
++		self.assertEqual(run.items[0].cartons, 1)
++
++	def test_voiding_a_carton_through_the_document_updates_the_run(self):
++		first, _ = self.receive_at("2026-12-09 08:00:00")
++		second, _ = self.receive_at("2026-12-09 08:01:00")
++		carton = self.carton(second)
++		carton.status = "Voided"
++		carton.save()
++		self.assertEqual(self.run_of(first).cartons, 1)
++
++	def test_refresh_keeps_what_the_close_recorded_on_an_item_row(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		run = self.run_of(code)
++		frappe.db.set_value("Shift Run Item", run.items[0].name, "work_order", None)
++		frappe.db.set_value("Shift Run Item", run.items[0].name, "input_kg_allocated", 1.5)
++		refresh_totals(run.name)
++		run.reload()
++		self.assertEqual(run.items[0].input_kg_allocated, 1.5)
++		self.assertEqual(len(run.items), 1)
++
++	def test_input_kg_gives_scrap_ratio_and_variance(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		run = self.run_of(code)
++		run.input_kg = 1.3
++		run.save()
++		run.reload()
++		self.assertAlmostEqual(run.output_kg, 1.0)
++		self.assertAlmostEqual(run.scrap_kg, 0.3)
++		self.assertAlmostEqual(run.io_ratio, 1.3)
++		self.assertAlmostEqual(run.standard_ratio, 1.15)
++		self.assertAlmostEqual(run.variance_kg, 0.15)
++		self.assertAlmostEqual(run.variance_pct, 13.043, places=2)
++
++	def test_no_input_means_no_ratio_yet(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		run = self.run_of(code)
++		self.assertEqual((run.scrap_kg, run.io_ratio, run.variance_kg, run.variance_pct), (0, 0, 0, 0))
++		self.assertAlmostEqual(run.standard_ratio, 1.15)
++
++
++class TestShiftRunLateAndHeld(ShiftRunFixtures, IntegrationTestCase):
++	def close(self, run):
++		frappe.db.set_value("Shift Run", run, "status", "Closed")
++
++	def test_a_late_carton_attaches_to_the_current_open_run_and_is_flagged(self):
++		on_time, _ = self.receive_at("2026-12-09 08:00:00")
++		old = self.carton(on_time).shift_run
++		self.close(old)
++		late, _ = self.receive_at("2026-12-09 08:30:00")
++		carton = self.carton(late)
++		self.assertNotEqual(carton.shift_run, old)
++		self.assertTrue(carton.late_for_shift)
++		self.assertEqual(carton.stock_status, AWAITING)
++		current = frappe.get_doc("Shift Run", carton.shift_run)
++		self.assertEqual(current.status, "Open")
++		self.assertEqual((current.shift, current.shift_date), get_shift_for(now_datetime()))
++		self.assertEqual(current.cartons, 1)
++		# The closed run is untouched.
++		self.assertEqual(frappe.db.get_value("Shift Run", old, "cartons"), 1)
++		self.assertEqual(frappe.db.get_value("Shift Run", old, "status"), "Closed")
++
++	def test_late_cartons_share_the_one_current_run(self):
++		on_time, _ = self.receive_at("2026-12-09 08:00:00")
++		self.close(self.carton(on_time).shift_run)
++		first, _ = self.receive_at("2026-12-09 08:30:00")
++		second, _ = self.receive_at("2026-12-09 09:30:00")
++		self.assertEqual(self.carton(first).shift_run, self.carton(second).shift_run)
++		self.assertEqual(self.run_of(first).cartons, 2)
++		self.assertEqual(len(self.runs()), 2)
++
++	def test_a_carton_of_the_current_shift_is_not_late(self):
++		now = now_datetime().strftime("%Y-%m-%d %H:%M:%S")
++		code, _ = self.receive_at(now)
++		self.assertFalse(self.carton(code).late_for_shift)
++
++	def test_a_late_carton_is_not_posted_twice(self):
++		self.enable()
++		on_time, _ = self.receive_at("2026-12-09 08:00:00")
++		self.close(self.carton(on_time).shift_run)
++		late, calls = self.receive_at("2026-12-09 08:30:00")
++		self.assertEqual(calls, [])
++		self.assertEqual(post_carton(late), AWAITING)
++		self.assertEqual(self.entries(late), [])
++		again = frappe.get_doc("Shift Run", self.carton(late).shift_run)
++		self.assertEqual(again.cartons, 1)
++
++	def test_a_late_carton_with_no_open_run_anywhere_is_held(self):
++		on_time, _ = self.receive_at("2026-12-09 08:00:00")
++		self.close(self.carton(on_time).shift_run)
++		now_shift, now_date = get_shift_for(now_datetime())
++		# The current shift's run exists and is closed too.
++		closed = frappe.get_doc(
++			{"doctype": "Shift Run", "line": self.line, "shift": now_shift, "shift_date": now_date}
++		).insert(ignore_permissions=True)
++		self.close(closed.name)
++		late, _ = self.receive_at("2026-12-09 08:30:00")
++		carton = self.carton(late)
++		self.assertEqual(carton.stock_status, "Held")
++		self.assertIn("closed", carton.stock_error)
++		self.assertFalse(carton.shift_run)
++
++	def test_a_station_without_a_line_is_accepted_and_held(self):
++		frappe.db.set_value("Pack Station", self.station, "workstation", None)
++		code, calls = self.receive_at("2026-12-09 08:00:00")
++		self.assertEqual(calls, [])
++		carton = self.carton(code)
++		self.assertEqual(carton.status, "Closed")
++		self.assertEqual(carton.stock_status, "Held")
++		self.assertIn("line", carton.stock_error)
++		self.assertIn("PSP1", carton.stock_error)
++		self.assertFalse(carton.shift_run)
++		self.assertEqual(frappe.get_all("Shift Run"), [])
++
++	def test_a_held_carton_is_assigned_when_a_manager_reposts_it_with_a_line(self):
++		self.enable()
++		frappe.db.set_value("Pack Station", self.station, "workstation", None)
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		self.assertEqual(self.carton(code).stock_status, "Held")
++		frappe.db.set_value("Pack Station", self.station, "workstation", self.line)
++		self.assertEqual(repost_carton(code), AWAITING)
++		carton = self.carton(code)
++		self.assertTrue(carton.shift_run)
++		self.assertFalse(carton.stock_error)
++		self.assertEqual(self.run_of(code).cartons, 1)
++
++	def test_no_shift_set_up_holds_the_carton_with_the_reason(self):
++		self.settings_with_shifts(shifts=[])
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		carton = self.carton(code)
++		self.assertEqual(carton.status, "Closed")
++		self.assertEqual(carton.stock_status, "Held")
++		self.assertIn("No shift", carton.stock_error)
++
++	def test_a_time_no_shift_covers_holds_the_carton(self):
++		self.settings_with_shifts(shifts=[SHIFTS[0]])
++		code, _ = self.receive_at("2026-12-09 20:00:00")
++		self.assertEqual(self.carton(code).stock_status, "Held")
++		self.assertIn("No shift covers", self.carton(code).stock_error)
++
++	def test_the_carton_is_stored_even_when_assignment_blows_up(self):
++		with patch.object(shift_run, "assign_to_shift_run", side_effect=frappe.ValidationError("boom")):
++			code, _ = self.receive_at("2026-12-09 08:00:00")
++		carton = self.carton(code)
++		self.assertEqual((carton.status, carton.stock_status), ("Closed", "Held"))
++		self.assertIn("boom", carton.stock_error)
++
++
++class TestShiftRunConcurrency(ShiftRunFixtures, IntegrationTestCase):
++	def make_carton(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		return code
++
++	def test_the_database_refuses_a_second_run_for_the_same_line_shift_and_date(self):
++		code = self.make_carton()
++		run = self.run_of(code)
++		frappe.db.savepoint("dup")
++		with self.assertRaises(UniqueValidationError):
++			frappe.get_doc(
++				{
++					"doctype": "Shift Run",
++					"line": run.line,
++					"shift": run.shift,
++					"shift_date": run.shift_date,
++				}
++			).insert(ignore_permissions=True)
++		frappe.db.rollback(save_point="dup")
++
++	def test_a_lost_race_rereads_the_run_the_other_process_created(self):
++		"""Another process inserts the run between our lookup and our insert: the unique key refuses
++		the second insert and the code re-reads (with a locking read, which sees committed rows at
++		REPEATABLE READ) instead of creating a twin."""
++		first = self.make_carton()
++		existing = self.carton(first).shift_run
++		second_code, _ = self.receive_at("2026-12-09 09:00:00")
++		carton = self.carton(second_code)
++		frappe.db.set_value("Carton", second_code, "shift_run", None)
++		carton.reload()
++		real = shift_run.find_run
++		calls = []
++
++		def blind_first_time(*args, **kwargs):
++			calls.append(1)
++			return None if len(calls) == 1 else real(*args, **kwargs)
++
++		with patch.object(shift_run, "find_run", side_effect=blind_first_time):
++			name = assign_to_shift_run(carton)
++		self.assertEqual(name, existing)
++		self.assertEqual(len(calls), 2)
++		self.assertEqual(len(self.runs()), 1)
++
++	def test_the_run_key_is_stored_and_hidden_from_the_form(self):
++		code = self.make_carton()
++		run = self.run_of(code)
++		self.assertEqual(run.run_key, f"{self.line}|Day|2026-12-09")
++		field = frappe.get_meta("Shift Run").get_field("run_key")
++		self.assertTrue(field.unique and field.hidden)
++
++
++class TestShiftRunDoctype(ShiftRunFixtures, IntegrationTestCase):
++	def test_doctype_shape(self):
++		meta = frappe.get_meta("Shift Run")
++		self.assertEqual(meta.autoname, "SR-.YYYY.-.#####")
++		self.assertEqual(meta.get_field("line").options, "Workstation")
++		self.assertEqual(meta.get_field("items").options, "Shift Run Item")
++		self.assertEqual(meta.get_field("operators").options, "Shift Run Operator")
++		self.assertEqual(
++			meta.get_field("status").options.split("\n"), ["Open", "Closed", "Posting", "Posted", "Failed"]
++		)
++		for field in (
++			"input_kg output_kg scrap_kg io_ratio standard_ratio variance_kg variance_pct cartons pieces"
++		).split():
++			self.assertEqual(meta.get_field(field).fieldtype in ("Float", "Int", "Percent"), True, field)
++		item = frappe.get_meta("Shift Run Item")
++		for field in "item cartons pieces net_kg input_kg_allocated work_order job_card stock_entry".split():
++			self.assertTrue(item.has_field(field), field)
++		operator = frappe.get_meta("Shift Run Operator")
++		for field in "operator employee cartons pieces first_carton_at last_carton_at".split():
++			self.assertTrue(operator.has_field(field), field)
++
++	def test_permissions(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		name = self.carton(code).shift_run
++		roles = {perm.role: perm for perm in frappe.get_meta("Shift Run").permissions}
++		self.assertEqual(set(roles), {"System Manager", "Pack Station Manager", "Pack Station User"})
++		for role in ("System Manager", "Pack Station Manager"):
++			self.assertTrue(roles[role].read and roles[role].write)
++			self.assertFalse(roles[role].delete)
++			self.assertFalse(roles[role].create)
++		self.assertTrue(roles["Pack Station User"].read)
++		self.assertFalse(roles["Pack Station User"].write)
++		self.assertFalse(roles["Pack Station User"].delete)
++
++	def test_the_form_opens_with_its_data(self):
++		from frappe.desk.form.load import getdoc
++
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		name = self.carton(code).shift_run
++		getdoc("Shift Run", name)
++		docs = frappe.response["docs"]
++		self.assertEqual(docs[0].name, name)
++		self.assertEqual(len(docs[0].items), 1)
++
++	def test_run_pieces_match_the_cartons_pieces(self):
++		code, _ = self.receive_at("2026-12-09 08:00:00")
++		self.assertEqual(
++			self.run_of(code).pieces,
++			frappe.db.get_value("Carton", code, "qty"),
++		)

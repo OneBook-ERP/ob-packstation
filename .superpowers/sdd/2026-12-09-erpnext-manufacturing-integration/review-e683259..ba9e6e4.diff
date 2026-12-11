@@ -1,0 +1,1374 @@
+# Review package: e683259..HEAD
+
+## Commits
+ba9e6e4 feat: pack station settings, stock fields and roles
+
+## Files changed
+ .../pack_station/doctype/carton/carton.json        |  88 ++++-
+ .../pack_station/doctype/carton/carton.py          |  38 +-
+ .../doctype/pack_operator/pack_operator.json       |  11 +-
+ .../doctype/pack_station/pack_station.json         |  70 +++-
+ .../doctype/pack_station/pack_station.py           |  10 +
+ .../pack_station_item/pack_station_item.json       |  28 +-
+ .../doctype/pack_station_item/pack_station_item.py |   9 +-
+ .../doctype/pack_station_settings/__init__.py      |   0
+ .../pack_station_settings.json                     | 119 ++++++
+ .../pack_station_settings/pack_station_settings.py |  10 +
+ ob_packstation/patches.txt                         |   1 +
+ ob_packstation/patches/create_roles.py             |  12 +
+ ob_packstation/stock_posting.py                    | 133 +++++++
+ ob_packstation/tests/test_settings.py              | 400 +++++++++++++++++++++
+ 14 files changed, 917 insertions(+), 12 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.json b/ob_packstation/pack_station/doctype/carton/carton.json
+index 6ca679a..b5325f8 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.json
++++ b/ob_packstation/pack_station/doctype/carton/carton.json
+@@ -1,16 +1,16 @@
+ {
+  "doctype": "DocType",
+  "name": "Carton",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 12:00:00.000000",
++ "modified": "2026-12-09 18:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "carton_code",
+   "station",
+   "item",
+   "status",
+   "operator",
+@@ -30,20 +30,29 @@
+   "label_status",
+   "label_printed_at",
+   "label_skipped_by",
+   "label_skip_reason",
+   "closed_at",
+   "received_at",
+   "company",
+   "warehouse",
+   "batch_no",
+   "work_order",
++  "stock_section",
++  "stock_status",
++  "stock_entry",
++  "stock_mode_used",
++  "column_break_stock",
++  "stock_error",
++  "stock_posted_at",
++  "stock_attempts",
++  "packs_section",
+   "packs"
+  ],
+  "fields": [
+   {
+    "fieldname": "carton_code",
+    "fieldtype": "Data",
+    "label": "Carton Code",
+    "reqd": 1,
+    "unique": 1,
+    "in_list_view": 1,
+@@ -221,38 +230,113 @@
+   {
+    "fieldname": "batch_no",
+    "fieldtype": "Link",
+    "label": "Batch No",
+    "options": "Batch"
+   },
+   {
+    "fieldname": "work_order",
+    "fieldtype": "Link",
+    "label": "Work Order",
+-   "options": "Work Order"
++   "options": "Work Order",
++   "description": "Complete Work Order mode: pin a Work Order here before posting, or the oldest open one is used"
++  },
++  {
++   "fieldname": "stock_section",
++   "fieldtype": "Section Break",
++   "label": "Stock"
++  },
++  {
++   "fieldname": "stock_status",
++   "fieldtype": "Select",
++   "label": "Stock Status",
++   "options": "Not Applicable\nPending\nDraft\nPosted\nFailed\nHeld\nCancelled",
++   "default": "Not Applicable",
++   "read_only": 1,
++   "in_standard_filter": 1,
++   "no_copy": 1,
++   "description": "Set by the stock posting job. Not Applicable while stock posting is off."
++  },
++  {
++   "fieldname": "stock_entry",
++   "fieldtype": "Link",
++   "label": "Stock Entry",
++   "options": "Stock Entry",
++   "read_only": 1,
++   "no_copy": 1
++  },
++  {
++   "fieldname": "stock_mode_used",
++   "fieldtype": "Data",
++   "label": "Stock Mode Used",
++   "read_only": 1,
++   "no_copy": 1
++  },
++  {
++   "fieldname": "column_break_stock",
++   "fieldtype": "Column Break"
++  },
++  {
++   "fieldname": "stock_error",
++   "fieldtype": "Small Text",
++   "label": "Stock Error",
++   "read_only": 1,
++   "no_copy": 1
++  },
++  {
++   "fieldname": "stock_posted_at",
++   "fieldtype": "Datetime",
++   "label": "Stock Posted At",
++   "read_only": 1,
++   "no_copy": 1
++  },
++  {
++   "fieldname": "stock_attempts",
++   "fieldtype": "Int",
++   "label": "Stock Attempts",
++   "read_only": 1,
++   "no_copy": 1
++  },
++  {
++   "fieldname": "packs_section",
++   "fieldtype": "Section Break",
++   "label": "Packs"
+   },
+   {
+    "fieldname": "packs",
+    "fieldtype": "Table",
+    "label": "Packs",
+    "options": "Carton Pack",
+    "read_only": 1
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "report": 1,
+    "export": 1,
+    "print": 1
++  },
++  {
++   "role": "Pack Station Manager",
++   "read": 1,
++   "report": 1,
++   "export": 1,
++   "print": 1
++  },
++  {
++   "role": "Pack Station User",
++   "read": 1,
++   "report": 1,
++   "print": 1
+   }
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": [],
+  "autoname": "field:carton_code",
+  "naming_rule": "By fieldname",
+  "title_field": "carton_code",
+  "track_changes": 1
+ }
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.py b/ob_packstation/pack_station/doctype/carton/carton.py
+index b386275..0db1656 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.py
++++ b/ob_packstation/pack_station/doctype/carton/carton.py
+@@ -1,12 +1,13 @@
+ import frappe
+ from frappe import _
++from frappe.model import no_value_fields
+ from frappe.model.document import Document
+ from frappe.utils import cint, get_datetime
+ 
+ IMMUTABLE_FIELDS = [
+ 	"carton_code",
+ 	"station",
+ 	"item",
+ 	"pack_count",
+ 	"packs_per_carton",
+ 	"items_per_pack",
+@@ -16,20 +17,33 @@ IMMUTABLE_FIELDS = [
+ 	"tolerance_grams",
+ 	"is_partial",
+ 	"closed_at",
+ 	"received_at",
+ 	"operator",
+ 	"closed_by",
+ ]
+ IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
+ # Set once, when the station reports the label printed or skipped; fixed from then on.
+ LABEL_FIELDS = ["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason"]
++# Written only by the stock posting job (a save with flags.stock_posting set), never by a Desk save.
++STOCK_FIELDS = [
++	"stock_status",
++	"stock_entry",
++	"stock_mode_used",
++	"stock_error",
++	"stock_posted_at",
++	"stock_attempts",
++]
++# The only fields the posting job may change. A manager may pin the last three before posting.
++STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]
++# Stock statuses with a Stock Entry behind them: the carton's stock context is fixed.
++POSTED_STATUSES = ("Draft", "Posted")
+ 
+ 
+ class Carton(Document):
+ 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
+ 
+ 	def validate(self):
+ 		self.validate_quantity()
+ 		self.validate_totals()
+ 		self.validate_sequences()
+ 		self.validate_unchanged()
+@@ -72,28 +86,42 @@ class Carton(Document):
+ 		if before is None or frappe.flags.in_install or frappe.flags.in_patch or frappe.flags.in_migrate:
+ 			return
+ 		changed = [
+ 			field
+ 			for field in IMMUTABLE_FIELDS
+ 			if self.normalize(self, field) != self.normalize(before, field)
+ 		]
+ 		if self.pack_rows(self) != self.pack_rows(before):
+ 			changed.append("packs")
+ 		if (before.label_status or "Pending") != "Pending":
+-			changed += [
+-				field
+-				for field in LABEL_FIELDS
+-				if self.normalize(self, field) != self.normalize(before, field)
+-			]
++			changed += self.changed_fields(before, LABEL_FIELDS)
++		if self.flags.stock_posting:
++			changed += self.changed_fields(before, self.data_fieldnames(), exclude=STOCK_POSTING_FIELDS)
++		else:
++			changed += self.changed_fields(before, STOCK_FIELDS)
++			if before.stock_entry or before.stock_status in POSTED_STATUSES:
++				changed += self.changed_fields(before, ["status", "work_order", "warehouse", "company"])
+ 		if changed:
++			changed = list(dict.fromkeys(changed))
+ 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+ 
++	def changed_fields(self, before, fields, exclude=()):
++		return [
++			field
++			for field in fields
++			if field not in exclude and self.normalize(self, field) != self.normalize(before, field)
++		]
++
++	def data_fieldnames(self):
++		"""Every value field (tables are compared by pack_rows)."""
++		return [df.fieldname for df in self.meta.fields if df.fieldtype not in no_value_fields]
++
+ 	@staticmethod
+ 	def normalize(document, field):
+ 		value = document.get(field)
+ 		fieldtype = document.meta.get_field(field).fieldtype
+ 		if fieldtype in ("Int", "Check"):
+ 			return cint(value)
+ 		if fieldtype == "Datetime":
+ 			return get_datetime(value) if value else None
+ 		return value or ""
+ 
+diff --git a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+index f864136..64d2b88 100644
+--- a/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
++++ b/ob_packstation/pack_station/doctype/pack_operator/pack_operator.json
+@@ -1,16 +1,16 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Operator",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-08 18:00:00.000000",
++ "modified": "2026-12-09 18:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "operator_id",
+   "full_name",
+   "role",
+   "enabled",
+   "stations_section",
+@@ -159,20 +159,29 @@
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "create": 1,
+    "delete": 0,
+    "report": 1,
+    "print": 1
++  },
++  {
++   "role": "Pack Station Manager",
++   "read": 1,
++   "write": 1,
++   "create": 1,
++   "delete": 0,
++   "report": 1,
++   "print": 1
+   }
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": [],
+  "autoname": "field:operator_id",
+  "naming_rule": "By fieldname",
+  "title_field": "full_name",
+  "show_title_field_in_link": 1,
+  "track_changes": 1
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.json b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+index 62966c3..20208a5 100644
+--- a/ob_packstation/pack_station/doctype/pack_station/pack_station.json
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+@@ -1,31 +1,39 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-08 16:00:00.000000",
++ "modified": "2026-12-09 18:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "station_code",
+   "item",
+   "target_weight_grams",
+   "tolerance_grams",
+   "packs_per_carton",
+   "items_per_pack",
++  "stock_section",
++  "target_warehouse",
++  "workstation",
+   "other_items_section",
+   "items",
++  "station_section",
+   "api_user",
+   "last_seen",
++  "sync_pending",
++  "scale_state",
++  "printer_state",
++  "software_version",
+   "enabled"
+  ],
+  "fields": [
+   {
+    "fieldname": "station_code",
+    "fieldtype": "Data",
+    "label": "Station Code",
+    "reqd": 1,
+    "unique": 1,
+    "length": 10,
+@@ -59,64 +67,124 @@
+    "reqd": 1
+   },
+   {
+    "fieldname": "items_per_pack",
+    "fieldtype": "Int",
+    "label": "Items per Pack",
+    "reqd": 1,
+    "default": "1",
+    "description": "Pieces in one weighed pack; the carton quantity is packs times this"
+   },
++  {
++   "fieldname": "stock_section",
++   "fieldtype": "Section Break",
++   "label": "Stock"
++  },
++  {
++   "fieldname": "target_warehouse",
++   "fieldtype": "Link",
++   "label": "Target Warehouse",
++   "options": "Warehouse",
++   "description": "Receive Finished Goods only: overrides the site's default target warehouse for this station"
++  },
++  {
++   "fieldname": "workstation",
++   "fieldtype": "Link",
++   "label": "Workstation",
++   "options": "Workstation"
++  },
+   {
+    "fieldname": "other_items_section",
+    "fieldtype": "Section Break",
+    "label": "Other Items",
+    "description": "Further items the operator may switch to between cartons. The item above is the default."
+   },
+   {
+    "fieldname": "items",
+    "fieldtype": "Table",
+    "label": "Items",
+    "options": "Pack Station Item"
+   },
++  {
++   "fieldname": "station_section",
++   "fieldtype": "Section Break",
++   "label": "Station"
++  },
+   {
+    "fieldname": "api_user",
+    "fieldtype": "Link",
+    "label": "API User",
+    "options": "User",
+    "unique": 1
+   },
+   {
+    "fieldname": "last_seen",
+    "fieldtype": "Datetime",
+    "label": "Last Seen",
+    "read_only": 1
+   },
++  {
++   "fieldname": "sync_pending",
++   "fieldtype": "Int",
++   "label": "Cartons Waiting to Sync",
++   "read_only": 1,
++   "description": "Reported by the station on each config pull"
++  },
++  {
++   "fieldname": "scale_state",
++   "fieldtype": "Data",
++   "label": "Scale State",
++   "read_only": 1
++  },
++  {
++   "fieldname": "printer_state",
++   "fieldtype": "Data",
++   "label": "Printer State",
++   "read_only": 1
++  },
++  {
++   "fieldname": "software_version",
++   "fieldtype": "Data",
++   "label": "Software Version",
++   "read_only": 1
++  },
+   {
+    "fieldname": "enabled",
+    "fieldtype": "Check",
+    "label": "Enabled",
+    "default": "1"
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "create": 1,
+    "delete": 0,
+    "report": 1,
+    "export": 1,
+    "email": 1,
+    "print": 1,
+    "share": 1
++  },
++  {
++   "role": "Pack Station Manager",
++   "read": 1,
++   "write": 1,
++   "create": 1,
++   "delete": 0,
++   "report": 1,
++   "export": 1,
++   "email": 1,
++   "print": 1,
++   "share": 1
+   }
+  ],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": [],
+  "autoname": "field:station_code",
+  "naming_rule": "By fieldname",
+  "title_field": "station_code",
+  "track_changes": 1
+ }
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.py b/ob_packstation/pack_station/doctype/pack_station/pack_station.py
+index ee29399..3d7b06c 100644
+--- a/ob_packstation/pack_station/doctype/pack_station/pack_station.py
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.py
+@@ -1,32 +1,42 @@
+ import frappe
+ from frappe import _
+ from frappe.model.document import Document
+ 
++from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings, validate_item_posting
++
+ 
+ class PackStation(Document):
+ 	"""A weighing station: a default item, plus further items the operator may switch to."""
+ 
+ 	def validate(self):
+ 		if not self.is_new() and self.station_code != frappe.db.get_value(
+ 			"Pack Station", self.name, "station_code"
+ 		):
+ 			frappe.throw(_("Station Code cannot be changed"), frappe.CannotChangeConstantError)
+ 		if (self.packs_per_carton or 0) <= 0:
+ 			frappe.throw(_("Packs per Carton must be greater than zero"))
+ 		if (self.items_per_pack or 0) <= 0:
+ 			frappe.throw(_("Items per Pack must be greater than zero"))
+ 		if (self.target_weight_grams or 0) <= 0:
+ 			frappe.throw(_("Target Weight must be greater than zero"))
+ 		if not 0 < (self.tolerance_grams or 0) < self.target_weight_grams:
+ 			frappe.throw(_("Tolerance must be greater than zero and below the target"))
+ 		self.validate_items()
++		self.validate_stock_posting()
++
++	def validate_stock_posting(self):
++		"""The default item posts with the site defaults; listed items check their own overrides."""
++		settings = get_settings()
++		validate_item_posting(self.item, effective_mode(None, settings), effective_basis(None, settings))
++		for row in self.items:
++			row.validate()
+ 
+ 	def validate_items(self):
+ 		"""Each listed item once (the default included), with settings a station can weigh against."""
+ 		seen = {self.item}
+ 		for row in self.items:
+ 			label = _("Items row {0} ({1})").format(row.idx, row.item)
+ 			if row.item in seen:
+ 				frappe.throw(_("{0}: the item is already listed for this station").format(label))
+ 			seen.add(row.item)
+ 			if not frappe.db.exists("Item", row.item):
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+index 9aca939..c498e6e 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+@@ -1,27 +1,30 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station Item",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-08 16:00:00.000000",
++ "modified": "2026-12-09 18:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "item",
+   "target_weight_grams",
+   "tolerance_grams",
+   "packs_per_carton",
+   "items_per_pack",
+-  "enabled"
++  "enabled",
++  "production_mode",
++  "stock_basis",
++  "allow_zero_valuation_rate"
+  ],
+  "fields": [
+   {
+    "fieldname": "item",
+    "fieldtype": "Link",
+    "label": "Item",
+    "options": "Item",
+    "reqd": 1,
+    "in_list_view": 1
+   },
+@@ -53,18 +56,39 @@
+    "reqd": 1,
+    "default": "1",
+    "in_list_view": 1
+   },
+   {
+    "fieldname": "enabled",
+    "fieldtype": "Check",
+    "label": "Enabled",
+    "default": "1",
+    "in_list_view": 1
++  },
++  {
++   "fieldname": "production_mode",
++   "fieldtype": "Select",
++   "label": "Production Mode",
++   "options": "Use Site Default\nReceive Finished Goods\nComplete Work Order",
++   "default": "Use Site Default"
++  },
++  {
++   "fieldname": "stock_basis",
++   "fieldtype": "Select",
++   "label": "Stock Basis",
++   "options": "Use Site Default\nCarton\nPack\nPiece",
++   "default": "Use Site Default"
++  },
++  {
++   "fieldname": "allow_zero_valuation_rate",
++   "fieldtype": "Check",
++   "label": "Allow Zero Valuation Rate",
++   "default": "0",
++   "description": "Post at a zero rate when the item has no valuation rate; off, such a carton fails"
+   }
+  ],
+  "permissions": [],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": [],
+  "istable": 1
+ }
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py
+index 2b5c23e..7e20162 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py
+@@ -1,5 +1,12 @@
+ from frappe.model.document import Document
+ 
++from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings, validate_item_posting
++
+ 
+ class PackStationItem(Document):
+-	"""Another item a station may pack, with its own weight and count settings."""
++	"""Another item a station may pack, with its own weight, count and stock posting settings."""
++
++	def validate(self):
++		"""Called by Pack Station.validate (Frappe does not run child validate on its own)."""
++		settings = get_settings()
++		validate_item_posting(self.item, effective_mode(self, settings), effective_basis(self, settings))
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/__init__.py b/ob_packstation/pack_station/doctype/pack_station_settings/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+new file mode 100644
+index 0000000..8ee69c0
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+@@ -0,0 +1,119 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Station Settings",
++ "module": "Pack Station",
++ "creation": "2026-12-09 00:00:00.000000",
++ "modified": "2026-12-09 18:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "issingle": 1,
++ "field_order": [
++  "enable_stock_posting",
++  "default_mode",
++  "default_stock_basis",
++  "column_break_mode",
++  "default_target_warehouse",
++  "auto_submit",
++  "if_no_work_order",
++  "posting_section",
++  "posting_user",
++  "max_attempts"
++ ],
++ "fields": [
++  {
++   "fieldname": "enable_stock_posting",
++   "fieldtype": "Check",
++   "label": "Enable Stock Posting",
++   "default": "0",
++   "description": "Post each received carton to stock. Off: cartons are recorded only (stock status Not Applicable)."
++  },
++  {
++   "fieldname": "default_mode",
++   "fieldtype": "Select",
++   "label": "Default Mode",
++   "options": "Receive Finished Goods\nComplete Work Order",
++   "default": "Receive Finished Goods",
++   "reqd": 1,
++   "description": "Receive Finished Goods: a Material Receipt per carton. Complete Work Order: a Manufacture entry against the oldest open Work Order. A station item may override this."
++  },
++  {
++   "fieldname": "default_stock_basis",
++   "fieldtype": "Select",
++   "label": "Default Stock Basis",
++   "options": "Carton\nPack\nPiece",
++   "default": "Carton",
++   "reqd": 1,
++   "description": "What one carton posts: Carton = 1 stock unit; Pack = its pack count in the Pack UOM; Piece = its piece count in the Piece UOM. Serial tracking needs Carton."
++  },
++  {
++   "fieldname": "column_break_mode",
++   "fieldtype": "Column Break"
++  },
++  {
++   "fieldname": "default_target_warehouse",
++   "fieldtype": "Link",
++   "label": "Default Target Warehouse",
++   "options": "Warehouse",
++   "description": "Receive Finished Goods only; a station may override it. Complete Work Order uses the Work Order's warehouse."
++  },
++  {
++   "fieldname": "auto_submit",
++   "fieldtype": "Check",
++   "label": "Submit Stock Entries",
++   "default": "1",
++   "description": "Off: the Stock Entry is left as a draft for review."
++  },
++  {
++   "fieldname": "if_no_work_order",
++   "fieldtype": "Select",
++   "label": "If No Work Order",
++   "options": "Hold for review\nReceive as finished goods",
++   "default": "Hold for review",
++   "reqd": 1,
++   "description": "Complete Work Order mode, when no open Work Order exists for the item. Packing is never blocked."
++  },
++  {
++   "fieldname": "posting_section",
++   "fieldtype": "Section Break",
++   "label": "Posting Job"
++  },
++  {
++   "fieldname": "posting_user",
++   "fieldtype": "Link",
++   "label": "Posting User",
++   "options": "User",
++   "default": "Administrator",
++   "reqd": 1,
++   "description": "Stock Entries are made as this user (needs Work Order read and Stock Entry create and submit)."
++  },
++  {
++   "fieldname": "max_attempts",
++   "fieldtype": "Int",
++   "label": "Max Attempts",
++   "default": "5",
++   "non_negative": 1,
++   "description": "Automatic retries of a failed posting before it waits for a manager's Repost."
++  }
++ ],
++ "permissions": [
++  {
++   "role": "System Manager",
++   "read": 1,
++   "write": 1,
++   "create": 1,
++   "print": 1
++  },
++  {
++   "role": "Pack Station Manager",
++   "read": 1,
++   "write": 1,
++   "create": 1,
++   "print": 1
++  }
++ ],
++ "sort_field": "modified",
++ "sort_order": "DESC",
++ "states": [],
++ "track_changes": 1
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py
+new file mode 100644
+index 0000000..8c17237
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.py
+@@ -0,0 +1,10 @@
++from frappe.model.document import Document
++
++from ob_packstation.stock_posting import validate_station_items
++
++
++class PackStationSettings(Document):
++	"""Site defaults for posting received cartons to stock."""
++
++	def validate(self):
++		validate_station_items(self)
+diff --git a/ob_packstation/patches.txt b/ob_packstation/patches.txt
+index 901fb4f..971eba2 100644
+--- a/ob_packstation/patches.txt
++++ b/ob_packstation/patches.txt
+@@ -1,7 +1,8 @@
+ [pre_model_sync]
+ # Patches added in this section will be executed before doctypes are migrated
+ # Read docs to understand patches: https://frappeframework.com/docs/v14/user/en/database-migrations
+ 
+ [post_model_sync]
+ # Patches added in this section will be executed after doctypes are migrated
+ ob_packstation.patches.set_carton_quantities
++ob_packstation.patches.create_roles
+diff --git a/ob_packstation/patches/create_roles.py b/ob_packstation/patches/create_roles.py
+new file mode 100644
+index 0000000..1e5facc
+--- /dev/null
++++ b/ob_packstation/patches/create_roles.py
+@@ -0,0 +1,12 @@
++import frappe
++
++ROLES = ("Pack Station Manager", "Pack Station User")
++
++
++def execute():
++	"""Create the Pack Station roles; their permissions live in the doctype files."""
++	for role in ROLES:
++		if not frappe.db.exists("Role", role):
++			frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
++				ignore_permissions=True
++			)
+diff --git a/ob_packstation/stock_posting.py b/ob_packstation/stock_posting.py
+new file mode 100644
+index 0000000..5fa8400
+--- /dev/null
++++ b/ob_packstation/stock_posting.py
+@@ -0,0 +1,133 @@
++"""Stock posting for received cartons: settings, effective mode and basis, and the checks they need."""
++
++import frappe
++from frappe import _
++from frappe.utils import cint, flt
++
++RECEIVE = "Receive Finished Goods"
++COMPLETE = "Complete Work Order"
++SITE_DEFAULT = "Use Site Default"
++CARTON = "Carton"
++
++
++def get_settings():
++	"""The site's Pack Station Settings (defaults apply until a manager saves them)."""
++	return frappe.get_cached_doc("Pack Station Settings")
++
++
++def effective_mode(item_row, settings) -> str:
++	"""The production mode for a Pack Station Item row; None means the station's default item."""
++	mode = item_row.get("production_mode") if item_row else None
++	if mode and mode != SITE_DEFAULT:
++		return mode
++	return settings.get("default_mode") or RECEIVE
++
++
++def effective_basis(item_row, settings) -> str:
++	"""The stock quantity basis for a Pack Station Item row; None means the station's default item."""
++	basis = item_row.get("stock_basis") if item_row else None
++	if basis and basis != SITE_DEFAULT:
++		return basis
++	return settings.get("default_stock_basis") or CARTON
++
++
++def validate_station_items(settings):
++	"""Check every station's default item and listed items against these settings; name every problem."""
++	if settings.get("default_mode") == COMPLETE:
++		validate_mode_a()
++	problems = []
++	for station in frappe.get_all("Pack Station", fields=["name", "item"], order_by="name"):
++		rows = [frappe._dict(item=station.item, row=None)] + [
++			frappe._dict(item=row.item, row=row)
++			for row in frappe.get_all(
++				"Pack Station Item",
++				filters={"parent": station.name, "parenttype": "Pack Station"},
++				fields=["item", "production_mode", "stock_basis"],
++				order_by="idx",
++			)
++		]
++		for entry in rows:
++			problem = item_posting_problem(
++				entry.item, effective_mode(entry.row, settings), effective_basis(entry.row, settings)
++			)
++			if problem and problem not in problems:
++				problems.append(problem)
++	if problems:
++		frappe.throw("<br>".join(problems))
++
++
++def validate_item_posting(item_code, mode, basis):
++	"""Refuse a mode and basis this item cannot post with."""
++	problem = item_posting_problem(item_code, mode, basis)
++	if problem:
++		frappe.throw(problem)
++
++
++def item_posting_problem(item_code, mode, basis) -> str | None:
++	"""Why this item cannot post with this mode and basis, or None."""
++	if mode == COMPLETE and mode_a_blocked():
++		return mode_a_message()
++	if basis == CARTON or not item_code:
++		return None
++	item = frappe.db.get_value("Item", item_code, ["stock_uom", "variant_of", "has_serial_no"], as_dict=True)
++	if not item:
++		return None
++	if cint(item.has_serial_no):
++		return _(
++			"Serial tracking needs the Carton basis: item {0} has serial numbers, so it cannot post by {1}"
++		).format(item_code, basis)
++	factor = posting_conversion(item_code, item, basis)
++	if factor is None:
++		return _("Missing UOM conversion {0} for item {1}").format(basis, item_code)
++	if cint(frappe.db.get_value("UOM", item.stock_uom, "must_be_whole_number")) and not is_whole(factor):
++		return _(
++			"Stock UOM {0} must be a whole number, but 1 {1} is {2} {0} for item {3}: "
++			"use the Carton basis or a whole-number conversion"
++		).format(item.stock_uom, basis, factor, item_code)
++	return None
++
++
++def mode_a_message() -> str:
++	return _(
++		"Turn off 'Make Serial No / Batch from Work Order' in Manufacturing Settings "
++		"to use Complete Work Order: it would replace the carton codes as serial numbers"
++	)
++
++
++def mode_a_blocked() -> bool:
++	"""Work Orders that make their own serial numbers would replace the carton codes."""
++	return bool(
++		cint(
++			frappe.db.get_single_value(
++				"Manufacturing Settings", "make_serial_no_batch_from_work_order", cache=False
++			)
++		)
++	)
++
++
++def validate_mode_a():
++	if mode_a_blocked():
++		frappe.throw(mode_a_message())
++
++
++def posting_conversion(item_code, item, uom) -> float | None:
++	"""Stock units in one `uom`, from the item's own UOM Conversion table (or its template's).
++
++	ERPNext's get_conversion_factor falls back to the global UOM Conversion Factor and then to 1.0;
++	this does not, so a missing row is refused instead of posting one stock unit per piece.
++	"""
++	if uom == item.stock_uom:
++		return 1.0
++	for code in filter(None, (item_code, item.variant_of)):
++		factor = frappe.db.get_value(
++			"UOM Conversion Detail",
++			{"parent": code, "parenttype": "Item", "uom": uom},
++			"conversion_factor",
++		)
++		if flt(factor) > 0:
++			return flt(factor)
++	return None
++
++
++def is_whole(value) -> bool:
++	return abs(flt(value) - round(flt(value))) < 1e-9
+diff --git a/ob_packstation/tests/test_settings.py b/ob_packstation/tests/test_settings.py
+new file mode 100644
+index 0000000..2716f16
+--- /dev/null
++++ b/ob_packstation/tests/test_settings.py
+@@ -0,0 +1,400 @@
++import frappe
++from frappe.exceptions import ValidationError
++from frappe.tests import IntegrationTestCase
++
++from ob_packstation.stock_posting import effective_basis, effective_mode, get_settings
++
++RECEIVE = "Receive Finished Goods"
++COMPLETE = "Complete Work Order"
++SITE_DEFAULT = "Use Site Default"
++STOCK_FIELDS = (
++	"stock_status",
++	"stock_entry",
++	"stock_mode_used",
++	"stock_error",
++	"stock_posted_at",
++	"stock_attempts",
++)
++SERIAL_MESSAGE = "Serial tracking needs the Carton basis"
++MODE_A_MESSAGE = "Turn off 'Make Serial No / Batch from Work Order'"
++ROLES = ("Pack Station Manager", "Pack Station User")
++
++
++class TestPackStationSettings(IntegrationTestCase):
++	def setUp(self):
++		# Cleanups run last-in first-out: roll back first, then drop the cached settings.
++		self.addCleanup(frappe.clear_document_cache, "Pack Station Settings", "Pack Station Settings")
++		self.addCleanup(frappe.db.rollback)
++		self.item = frappe.get_all("Item", limit=1, pluck="name")[0]
++		self.station = frappe.get_doc(
++			{
++				"doctype": "Pack Station",
++				"station_code": "TS1",
++				"item": self.item,
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"packs_per_carton": 12,
++				"items_per_pack": 24,
++			}
++		).insert()
++
++	# -- helpers --------------------------------------------------------------
++
++	def ensure_uom(self, name, whole=1):
++		if not frappe.db.exists("UOM", name):
++			frappe.get_doc({"doctype": "UOM", "uom_name": name, "must_be_whole_number": whole}).insert()
++		else:
++			frappe.db.set_value("UOM", name, "must_be_whole_number", whole)
++
++	def make_item(self, code, stock_uom="Box", serial=0, conversions=()):
++		self.ensure_uom(stock_uom, frappe.db.get_value("UOM", stock_uom, "must_be_whole_number") or 0)
++		for uom, _factor in conversions:
++			self.ensure_uom(uom)
++		item = frappe.get_doc(
++			{
++				"doctype": "Item",
++				"item_code": code,
++				"item_name": code,
++				"item_group": "All Item Groups",
++				"stock_uom": stock_uom,
++				"is_stock_item": 1,
++				"uoms": [{"uom": uom, "conversion_factor": factor} for uom, factor in conversions],
++			}
++		)
++		# Regional apps (India Compliance) make an HSN code mandatory: borrow an existing item's.
++		if item.meta.has_field("gst_hsn_code"):
++			item.gst_hsn_code = frappe.db.get_value("Item", {"gst_hsn_code": ["is", "set"]}, "gst_hsn_code")
++		item.insert()
++		if serial:
++			frappe.db.set_value("Item", code, "has_serial_no", 1)
++		return code
++
++	def add_row(self, item, **values):
++		row = {
++			"item": item,
++			"target_weight_grams": 4500,
++			"tolerance_grams": 100,
++			"packs_per_carton": 6,
++			"items_per_pack": 24,
++		}
++		row.update(values)
++		station = frappe.get_doc("Pack Station", self.station.name)
++		station.append("items", row)
++		return station
++
++	def make_carton(self, code):
++		return frappe.get_doc(
++			{
++				"doctype": "Carton",
++				"carton_code": code,
++				"station": self.station.name,
++				"item": self.item,
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"pack_count": 1,
++				"total_weight_grams": 500,
++				"status": "Closed",
++				"packs": [{"sequence": 1, "weight_grams": 500}],
++			}
++		).insert()
++
++	def set_mode_a_serial_switch(self, value):
++		frappe.db.set_single_value("Manufacturing Settings", "make_serial_no_batch_from_work_order", value)
++
++	# -- settings ---------------------------------------------------------------
++
++	def test_settings_is_a_single_with_safe_defaults(self):
++		meta = frappe.get_meta("Pack Station Settings")
++		self.assertTrue(meta.issingle)
++		settings = get_settings()
++		self.assertEqual(settings.enable_stock_posting, 0)
++		self.assertEqual(settings.default_mode, RECEIVE)
++		self.assertEqual(settings.default_stock_basis, "Carton")
++		self.assertEqual(settings.auto_submit, 1)
++		self.assertEqual(settings.if_no_work_order, "Hold for review")
++		self.assertEqual(settings.posting_user, "Administrator")
++		self.assertEqual(settings.max_attempts, 5)
++		self.assertFalse(settings.default_target_warehouse)
++		self.assertEqual(meta.get_field("default_mode").options.split("\n"), [RECEIVE, COMPLETE])
++		self.assertEqual(
++			meta.get_field("default_stock_basis").options.split("\n"), ["Carton", "Pack", "Piece"]
++		)
++		self.assertEqual(
++			meta.get_field("if_no_work_order").options.split("\n"),
++			["Hold for review", "Receive as finished goods"],
++		)
++		self.assertEqual(meta.get_field("default_target_warehouse").options, "Warehouse")
++		self.assertEqual(meta.get_field("posting_user").options, "User")
++
++	def test_settings_with_defaults_save(self):
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.max_attempts = 7
++		settings.save()
++		self.assertEqual(frappe.db.get_single_value("Pack Station Settings", "max_attempts"), 7)
++
++	# -- schema -----------------------------------------------------------------
++
++	def test_station_item_has_mode_basis_and_zero_rate_overrides(self):
++		meta = frappe.get_meta("Pack Station Item")
++		self.assertEqual(
++			meta.get_field("production_mode").options.split("\n"), [SITE_DEFAULT, RECEIVE, COMPLETE]
++		)
++		self.assertEqual(meta.get_field("production_mode").default, SITE_DEFAULT)
++		self.assertEqual(
++			meta.get_field("stock_basis").options.split("\n"), [SITE_DEFAULT, "Carton", "Pack", "Piece"]
++		)
++		self.assertEqual(meta.get_field("stock_basis").default, SITE_DEFAULT)
++		self.assertEqual(meta.get_field("allow_zero_valuation_rate").fieldtype, "Check")
++		station = self.add_row(self.make_item("_TS Plain Item"))
++		station.save()
++		row = station.items[0]
++		self.assertEqual(
++			(row.production_mode, row.stock_basis, row.allow_zero_valuation_rate),
++			(SITE_DEFAULT, SITE_DEFAULT, 0),
++		)
++
++	def test_station_has_warehouse_workstation_and_read_only_telemetry(self):
++		meta = frappe.get_meta("Pack Station")
++		self.assertEqual(meta.get_field("target_warehouse").options, "Warehouse")
++		self.assertEqual(meta.get_field("workstation").options, "Workstation")
++		for field, fieldtype in (
++			("sync_pending", "Int"),
++			("scale_state", "Data"),
++			("printer_state", "Data"),
++			("software_version", "Data"),
++		):
++			self.assertEqual(meta.get_field(field).fieldtype, fieldtype, field)
++			self.assertTrue(meta.get_field(field).read_only, field)
++
++	def test_station_with_telemetry_still_saves(self):
++		frappe.db.set_value(
++			"Pack Station",
++			self.station.name,
++			{
++				"sync_pending": 6,
++				"scale_state": "ok",
++				"printer_state": "paper out",
++				"software_version": "1.4.0",
++			},
++			update_modified=False,
++		)
++		station = frappe.get_doc("Pack Station", self.station.name)
++		station.enabled = 0
++		station.save()
++		self.assertEqual(
++			frappe.db.get_value(
++				"Pack Station", self.station.name, ["sync_pending", "software_version", "enabled"]
++			),
++			(6, "1.4.0", 0),
++		)
++
++	def test_carton_stock_fields_are_read_only_with_their_options(self):
++		meta = frappe.get_meta("Carton")
++		for field in STOCK_FIELDS:
++			self.assertTrue(meta.get_field(field).read_only, field)
++		self.assertEqual(
++			meta.get_field("stock_status").options.split("\n"),
++			["Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled"],
++		)
++		self.assertEqual(meta.get_field("stock_status").default, "Not Applicable")
++		self.assertEqual(meta.get_field("stock_entry").options, "Stock Entry")
++		self.assertEqual(
++			[meta.get_field(field).fieldtype for field in STOCK_FIELDS],
++			["Select", "Link", "Data", "Small Text", "Datetime", "Int"],
++		)
++
++	def test_new_carton_is_not_applicable(self):
++		self.assertEqual(self.make_carton("TS1-0001").stock_status, "Not Applicable")
++
++	# -- carton immutability -------------------------------------------------------
++
++	def test_desk_save_cannot_change_stock_fields(self):
++		self.make_carton("TS1-0002")
++		for field, value in (
++			("stock_status", "Posted"),
++			("stock_mode_used", RECEIVE),
++			("stock_error", "made up"),
++			("stock_posted_at", "2026-12-09 10:00:00"),
++			("stock_attempts", 3),
++		):
++			carton = frappe.get_doc("Carton", "TS1-0002")
++			carton.set(field, value)
++			with self.assertRaises(ValidationError, msg=field):
++				carton.save()
++		self.assertEqual(frappe.db.get_value("Carton", "TS1-0002", "stock_status"), "Not Applicable")
++
++	def test_posting_path_may_change_only_the_allow_list(self):
++		self.make_carton("TS1-0003")
++		warehouse = frappe.get_all("Warehouse", filters={"is_group": 0}, limit=1, pluck="name")[0]
++		company = frappe.db.get_value("Warehouse", warehouse, "company")
++		carton = frappe.get_doc("Carton", "TS1-0003")
++		carton.flags.stock_posting = True
++		carton.update(
++			{
++				"stock_status": "Failed",
++				"stock_mode_used": RECEIVE,
++				"stock_error": "Item has no valuation rate",
++				"stock_posted_at": "2026-12-09 10:00:00",
++				"stock_attempts": 1,
++				"warehouse": warehouse,
++				"company": company,
++			}
++		)
++		carton.save()
++		self.assertEqual(
++			frappe.db.get_value("Carton", "TS1-0003", ["stock_status", "stock_attempts", "warehouse"]),
++			("Failed", 1, warehouse),
++		)
++		for field, value in (("status", "Voided"), ("review_note", "job wrote this"), ("qty", 9)):
++			carton = frappe.get_doc("Carton", "TS1-0003")
++			carton.flags.stock_posting = True
++			carton.set(field, value)
++			with self.assertRaises(ValidationError, msg=field):
++				carton.save()
++
++	def test_a_manager_may_pin_a_warehouse_before_posting_but_not_after(self):
++		self.make_carton("TS1-0004")
++		warehouses = frappe.get_all("Warehouse", filters={"is_group": 0}, limit=2, pluck="name")
++		carton = frappe.get_doc("Carton", "TS1-0004")
++		carton.warehouse = warehouses[0]
++		carton.save()
++		frappe.db.set_value("Carton", "TS1-0004", "stock_status", "Posted", update_modified=False)
++		for field, value in (
++			("warehouse", warehouses[-1] if len(warehouses) > 1 else None),
++			("status", "Voided"),
++		):
++			carton = frappe.get_doc("Carton", "TS1-0004")
++			carton.set(field, value)
++			with self.assertRaises(ValidationError, msg=field):
++				carton.save()
++
++	# -- validation -------------------------------------------------------------
++
++	def test_serial_item_with_pack_or_piece_override_is_refused(self):
++		item = self.make_item("_TS Serial Item", serial=1, conversions=(("Pack", 1), ("Piece", 1)))
++		for basis in ("Pack", "Piece"):
++			with self.assertRaisesRegex(ValidationError, SERIAL_MESSAGE, msg=basis):
++				self.add_row(item, stock_basis=basis).save()
++		self.add_row(item, stock_basis="Carton").save()
++
++	def test_serial_item_refused_when_the_site_default_becomes_pack(self):
++		item = self.make_item("_TS Serial Default", serial=1, conversions=(("Pack", 1),))
++		self.add_row(item).save()
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.default_stock_basis = "Pack"
++		with self.assertRaisesRegex(ValidationError, SERIAL_MESSAGE):
++			settings.save()
++
++	def test_serial_default_item_of_a_station_follows_the_site_default(self):
++		item = self.make_item("_TS Serial Station Default", serial=1, conversions=(("Piece", 1),))
++		frappe.db.set_value("Pack Station", self.station.name, "item", item)
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.default_stock_basis = "Piece"
++		with self.assertRaisesRegex(ValidationError, SERIAL_MESSAGE):
++			settings.save()
++
++	def test_pack_or_piece_basis_needs_a_uom_conversion(self):
++		self.ensure_uom("Piece")
++		item = self.make_item("_TS No Conversion")
++		with self.assertRaises(ValidationError) as caught:
++			self.add_row(item, stock_basis="Piece").save()
++		self.assertIn(f"Missing UOM conversion Piece for item {item}", str(caught.exception))
++		with self.assertRaisesRegex(ValidationError, f"Missing UOM conversion Pack for item {item}"):
++			self.add_row(item, stock_basis="Pack").save()
++
++	def test_fractional_conversion_refused_for_a_whole_number_stock_uom(self):
++		self.ensure_uom("Box", 1)
++		item = self.make_item("_TS Fraction", stock_uom="Box", conversions=(("Piece", 0.25), ("Pack", 6)))
++		with self.assertRaisesRegex(ValidationError, "whole number"):
++			self.add_row(item, stock_basis="Piece").save()
++		self.add_row(item, stock_basis="Pack").save()
++
++	def test_fractional_conversion_allowed_when_the_stock_uom_allows_fractions(self):
++		self.ensure_uom("_TS Kilogram", 0)
++		item = self.make_item("_TS Kilo Item", stock_uom="_TS Kilogram", conversions=(("Piece", 0.25),))
++		self.add_row(item, stock_basis="Piece").save()
++
++	def test_piece_basis_where_piece_is_the_stock_uom_needs_no_conversion(self):
++		self.ensure_uom("Piece", 1)
++		item = self.make_item("_TS Piece Stock", stock_uom="Piece")
++		self.add_row(item, stock_basis="Piece").save()
++
++	def test_settings_refuse_a_default_basis_an_item_cannot_convert(self):
++		self.ensure_uom("Pack")
++		item = self.make_item("_TS Default No Conversion")
++		self.add_row(item).save()
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.default_stock_basis = "Pack"
++		with self.assertRaisesRegex(ValidationError, f"Missing UOM conversion Pack for item {item}"):
++			settings.save()
++
++	def test_mode_a_refused_while_work_orders_make_serials(self):
++		self.set_mode_a_serial_switch(1)
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.default_mode = COMPLETE
++		with self.assertRaisesRegex(ValidationError, MODE_A_MESSAGE):
++			settings.save()
++		item = self.make_item("_TS Mode A Item")
++		with self.assertRaisesRegex(ValidationError, MODE_A_MESSAGE):
++			self.add_row(item, production_mode=COMPLETE).save()
++		self.add_row(item, production_mode=RECEIVE).save()
++
++	def test_mode_a_allowed_with_the_work_order_serial_switch_off(self):
++		self.set_mode_a_serial_switch(0)
++		item = self.make_item("_TS Mode A Off")
++		self.add_row(item, production_mode=COMPLETE).save()
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.default_mode = COMPLETE
++		settings.save()
++
++	# -- effective values -------------------------------------------------------
++
++	def test_effective_mode_and_basis_resolve_the_site_default(self):
++		settings = frappe._dict(default_mode=COMPLETE, default_stock_basis="Pack")
++		self.assertEqual(effective_mode(None, settings), COMPLETE)
++		self.assertEqual(effective_basis(None, settings), "Pack")
++		site = frappe._dict(production_mode=SITE_DEFAULT, stock_basis=SITE_DEFAULT)
++		self.assertEqual(effective_mode(site, settings), COMPLETE)
++		self.assertEqual(effective_basis(site, settings), "Pack")
++		blank = frappe._dict(production_mode=None, stock_basis="")
++		self.assertEqual(
++			(effective_mode(blank, settings), effective_basis(blank, settings)), (COMPLETE, "Pack")
++		)
++		own = frappe._dict(production_mode=RECEIVE, stock_basis="Piece")
++		self.assertEqual((effective_mode(own, settings), effective_basis(own, settings)), (RECEIVE, "Piece"))
++
++	# -- roles ------------------------------------------------------------------
++
++	def test_roles_are_created_idempotently(self):
++		from ob_packstation.patches.create_roles import execute
++
++		execute()
++		execute()
++		for role in ROLES:
++			self.assertEqual(frappe.db.count("Role", {"name": role}), 1, role)
++			self.assertEqual(frappe.db.get_value("Role", role, "desk_access"), 1, role)
++
++	def perms(self, doctype, role):
++		rows = [row for row in frappe.get_meta(doctype).permissions if row.role == role and not row.permlevel]
++		self.assertEqual(len(rows), 1, f"{doctype} {role}")
++		return rows[0]
++
++	def test_manager_and_user_permissions(self):
++		for doctype in ("Pack Station Settings", "Pack Station", "Pack Operator"):
++			row = self.perms(doctype, "Pack Station Manager")
++			self.assertTrue(row.read and row.write, doctype)
++			self.assertFalse(row.delete, doctype)
++		for doctype in ("Pack Station", "Pack Operator"):
++			self.assertTrue(self.perms(doctype, "Pack Station Manager").create, doctype)
++		manager = self.perms("Carton", "Pack Station Manager")
++		self.assertTrue(manager.read and manager.report)
++		self.assertFalse(manager.delete or manager.create)
++		user = self.perms("Carton", "Pack Station User")
++		self.assertTrue(user.read and user.report)
++		self.assertFalse(user.write or user.create or user.delete)
++		for doctype in ("Pack Station Settings", "Pack Station", "Pack Operator"):
++			self.assertFalse(
++				[row for row in frappe.get_meta(doctype).permissions if row.role == "Pack Station User"],
++				doctype,
++			)
++		self.assertFalse([row for row in frappe.get_meta("Carton").permissions if row.delete])

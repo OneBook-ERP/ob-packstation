@@ -1,0 +1,589 @@
+# Review package: 4627a37..HEAD
+
+## Commits
+bf9e543 feat: switch products at carton boundaries
+
+## Files changed
+ ob_packstation/api.py                              |  74 +++++++++++----
+ .../doctype/pack_station/pack_station.json         |  16 +++-
+ .../doctype/pack_station/pack_station.py           |  24 ++++-
+ .../doctype/pack_station_item/__init__.py          |   0
+ .../pack_station_item/pack_station_item.json       |  70 +++++++++++++++
+ .../doctype/pack_station_item/pack_station_item.py |   5 ++
+ ob_packstation/tests/test_api.py                   | 100 +++++++++++++++++++--
+ ob_packstation/tests/test_doctypes.py              |  74 +++++++++++++++
+ 8 files changed, 337 insertions(+), 26 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index 71a1dca..f468f41 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -104,33 +104,60 @@ def get_calling_station() -> frappe._dict:
+ 			"packs_per_carton",
+ 			"items_per_pack",
+ 		],
+ 		as_dict=True,
+ 	)
+ 	if not station:
+ 		raise frappe.PermissionError(_("No pack station is linked to this user"))
+ 	return station
+ 
+ 
++ITEM_SETTINGS = ["target_weight_grams", "tolerance_grams", "packs_per_carton", "items_per_pack"]
++
++
++def item_config(row) -> dict:
++	"""One item the station may pack, in the shape of the old single-item config."""
++	return {
++		"item": row.item,
++		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
++		**{field: row.get(field) for field in ITEM_SETTINGS},
++	}
++
++
++def station_items(station: frappe._dict) -> list[dict]:
++	"""The default item first, then the enabled rows whose Item is not disabled, in table order."""
++	rows = frappe.get_all(
++		"Pack Station Item",
++		filters={"parent": station.name, "parenttype": "Pack Station", "parentfield": "items", "enabled": 1},
++		fields=["item", *ITEM_SETTINGS],
++		order_by="idx asc",
++	)
++	listed = [item_config(station)]
++	for row in rows:
++		if row.item != station.item and not frappe.db.get_value("Item", row.item, "disabled"):
++			listed.append(item_config(row))
++	return listed
++
++
+ @frappe.whitelist()
+ def get_station_config() -> dict:
+-	"""Configuration of the calling user's pack station."""
++	"""Configuration of the calling user's pack station.
++
++	The top-level item keys describe the default item, as before the station could switch items;
++	items lists every item the operator may pick (the default first)."""
+ 	station = get_calling_station()
+ 	touch_station(station)
+ 	return {
+ 		"station_code": station.station_code,
+-		"item": station.item,
+-		"item_name": frappe.db.get_value("Item", station.item, "item_name"),
+-		"target_weight_grams": station.target_weight_grams,
+-		"tolerance_grams": station.tolerance_grams,
+-		"packs_per_carton": station.packs_per_carton,
+-		"items_per_pack": station.items_per_pack,
++		**item_config(station),
++		"default_item": station.item,
++		"items": station_items(station),
+ 	}
+ 
+ 
+ @frappe.whitelist()
+ def receive_carton(carton) -> dict:
+ 	"""Store a closed carton once; repeated posts of the same code change nothing."""
+ 	payload = frappe.parse_json(carton)
+ 	station = get_calling_station()
+ 	validate_payload(payload)
+ 	if payload.get("station_code") != station.station_code:
+@@ -150,49 +177,60 @@ def touch_station(station: frappe._dict):
+ 	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime())
+ 	frappe.flags.commit = True
+ 
+ 
+ def validate_owner(code, station: frappe._dict):
+ 	"""Throw ValidationError when the carton code already belongs to another station."""
+ 	if frappe.db.get_value("Carton", code, "station") != station.name:
+ 		frappe.throw(_("Carton code {0} is already in use").format(code), frappe.ValidationError)
+ 
+ 
+-def build_review_note(payload: dict, station: frappe._dict) -> str:
+-	"""Reasons a person should look at this carton; empty when it looks normal."""
++def build_review_note(payload: dict, station: frappe._dict, listed: dict | None) -> str:
++	"""Reasons a person should look at this carton; empty when it looks normal.
++
++	A carton of a listed item is checked against that item's settings; any other item is noted
++	and checked against the default item's settings."""
+ 	notes = []
+-	if payload["item"] != station.item:
+-		notes.append(_("Carton item {0} differs from the station item {1}").format(payload["item"], station.item))
+-	is_full = len(payload["packs"]) == station.packs_per_carton
++	settings = listed or item_config(station)
++	if listed is None:
++		notes.append(
++			_("Carton item {0} is not one of the items of station {1} (default item {2})").format(
++				payload["item"], station.station_code, station.item
++			)
++		)
++	is_full = len(payload["packs"]) == settings["packs_per_carton"]
+ 	if bool(payload.get("is_partial")) == is_full:
+ 		notes.append(
+ 			_("{0} packs with is_partial={1}; the station packs {2} per carton").format(
+-				len(payload["packs"]), int(bool(payload.get("is_partial"))), station.packs_per_carton
++				len(payload["packs"]), int(bool(payload.get("is_partial"))), settings["packs_per_carton"]
+ 			)
+ 		)
+ 	items = payload["items_per_pack"]
+-	if items != station.items_per_pack:
++	if items != settings["items_per_pack"]:
+ 		notes.append(
+-			_("{0} items per pack; the station packs {1} items per pack").format(items, station.items_per_pack)
++			_("{0} items per pack; the station packs {1} items per pack").format(items, settings["items_per_pack"])
+ 		)
+ 	return "\n".join(notes)
+ 
+ 
+ def insert_carton(payload: dict, station: frappe._dict) -> bool:
+-	"""Insert the carton; False when a concurrent post already created it."""
++	"""Insert the carton; False when a concurrent post already created it.
++
++	An item not listed for the station is stored and flagged for review, never rejected."""
++	listed = next((row for row in station_items(station) if row["item"] == payload["item"]), None)
+ 	document = frappe.get_doc(
+ 		{
+ 			"doctype": "Carton",
+ 			"station": station.name,
+ 			"status": "Closed",
+-			"item_differs_from_station": int(payload["item"] != station.item),
+-			"review_note": build_review_note(payload, station),
++			"item_differs_from_station": int(listed is None),
++			"review_note": build_review_note(payload, station, listed),
+ 			"received_at": now_datetime(),
+ 			"packs": [
+ 				{
+ 					"sequence": pack["sequence"],
+ 					"weight_grams": pack["weight_grams"],
+ 					"weighed_at": to_system_datetime(pack.get("weighed_at"), "weighed_at"),
+ 				}
+ 				for pack in payload["packs"]
+ 			],
+ 			**{field: payload.get(field) for field in CARTON_FIELDS},
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.json b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+index e46d635..62966c3 100644
+--- a/ob_packstation/pack_station/doctype/pack_station/pack_station.json
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.json
+@@ -1,27 +1,29 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-08 12:00:00.000000",
++ "modified": "2026-12-08 16:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "station_code",
+   "item",
+   "target_weight_grams",
+   "tolerance_grams",
+   "packs_per_carton",
+   "items_per_pack",
++  "other_items_section",
++  "items",
+   "api_user",
+   "last_seen",
+   "enabled"
+  ],
+  "fields": [
+   {
+    "fieldname": "station_code",
+    "fieldtype": "Data",
+    "label": "Station Code",
+    "reqd": 1,
+@@ -57,20 +59,32 @@
+    "reqd": 1
+   },
+   {
+    "fieldname": "items_per_pack",
+    "fieldtype": "Int",
+    "label": "Items per Pack",
+    "reqd": 1,
+    "default": "1",
+    "description": "Pieces in one weighed pack; the carton quantity is packs times this"
+   },
++  {
++   "fieldname": "other_items_section",
++   "fieldtype": "Section Break",
++   "label": "Other Items",
++   "description": "Further items the operator may switch to between cartons. The item above is the default."
++  },
++  {
++   "fieldname": "items",
++   "fieldtype": "Table",
++   "label": "Items",
++   "options": "Pack Station Item"
++  },
+   {
+    "fieldname": "api_user",
+    "fieldtype": "Link",
+    "label": "API User",
+    "options": "User",
+    "unique": 1
+   },
+   {
+    "fieldname": "last_seen",
+    "fieldtype": "Datetime",
+diff --git a/ob_packstation/pack_station/doctype/pack_station/pack_station.py b/ob_packstation/pack_station/doctype/pack_station/pack_station.py
+index 1d78ea8..b88ff8e 100644
+--- a/ob_packstation/pack_station/doctype/pack_station/pack_station.py
++++ b/ob_packstation/pack_station/doctype/pack_station/pack_station.py
+@@ -1,19 +1,41 @@
+ import frappe
+ from frappe import _
+ from frappe.model.document import Document
+ 
+ 
+ class PackStation(Document):
+-	"""A weighing station fixed to one item."""
++	"""A weighing station: a default item, plus further items the operator may switch to."""
+ 
+ 	def validate(self):
+ 		if not self.is_new() and self.station_code != frappe.db.get_value("Pack Station", self.name, "station_code"):
+ 			frappe.throw(_("Station Code cannot be changed"), frappe.CannotChangeConstantError)
+ 		if (self.packs_per_carton or 0) <= 0:
+ 			frappe.throw(_("Packs per Carton must be greater than zero"))
+ 		if (self.items_per_pack or 0) <= 0:
+ 			frappe.throw(_("Items per Pack must be greater than zero"))
+ 		if (self.target_weight_grams or 0) <= 0:
+ 			frappe.throw(_("Target Weight must be greater than zero"))
+ 		if (self.tolerance_grams or 0) < 0:
+ 			frappe.throw(_("Tolerance cannot be negative"))
++		self.validate_items()
++
++	def validate_items(self):
++		"""Each listed item once (the default included), with settings a station can weigh against."""
++		seen = {self.item}
++		for row in self.items:
++			label = _("Items row {0} ({1})").format(row.idx, row.item)
++			if row.item in seen:
++				frappe.throw(_("{0}: the item is already listed for this station").format(label))
++			seen.add(row.item)
++			if not frappe.db.exists("Item", row.item):
++				frappe.throw(_("{0}: the item does not exist").format(label))
++			target = row.target_weight_grams or 0
++			tolerance = row.tolerance_grams or 0
++			if target <= 0:
++				frappe.throw(_("{0}: Target Weight must be greater than zero").format(label))
++			if not 0 < tolerance < target:
++				frappe.throw(_("{0}: Tolerance must be greater than zero and below the target").format(label))
++			if (row.items_per_pack or 0) <= 0:
++				frappe.throw(_("{0}: Items per Pack must be greater than zero").format(label))
++			if (row.packs_per_carton or 0) <= 0:
++				frappe.throw(_("{0}: Packs per Carton must be greater than zero").format(label))
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/__init__.py b/ob_packstation/pack_station/doctype/pack_station_item/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+new file mode 100644
+index 0000000..9aca939
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.json
+@@ -0,0 +1,70 @@
++{
++ "doctype": "DocType",
++ "name": "Pack Station Item",
++ "module": "Pack Station",
++ "creation": "2026-12-08 00:00:00.000000",
++ "modified": "2026-12-08 16:00:00.000000",
++ "owner": "Administrator",
++ "modified_by": "Administrator",
++ "engine": "InnoDB",
++ "editable_grid": 1,
++ "field_order": [
++  "item",
++  "target_weight_grams",
++  "tolerance_grams",
++  "packs_per_carton",
++  "items_per_pack",
++  "enabled"
++ ],
++ "fields": [
++  {
++   "fieldname": "item",
++   "fieldtype": "Link",
++   "label": "Item",
++   "options": "Item",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "target_weight_grams",
++   "fieldtype": "Int",
++   "label": "Target Weight (g)",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "tolerance_grams",
++   "fieldtype": "Int",
++   "label": "Tolerance (g)",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "packs_per_carton",
++   "fieldtype": "Int",
++   "label": "Packs per Carton",
++   "reqd": 1,
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "items_per_pack",
++   "fieldtype": "Int",
++   "label": "Items per Pack",
++   "reqd": 1,
++   "default": "1",
++   "in_list_view": 1
++  },
++  {
++   "fieldname": "enabled",
++   "fieldtype": "Check",
++   "label": "Enabled",
++   "default": "1",
++   "in_list_view": 1
++  }
++ ],
++ "permissions": [],
++ "sort_field": "creation",
++ "sort_order": "DESC",
++ "states": [],
++ "istable": 1
++}
+diff --git a/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py
+new file mode 100644
+index 0000000..2b5c23e
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/pack_station_item/pack_station_item.py
+@@ -0,0 +1,5 @@
++from frappe.model.document import Document
++
++
++class PackStationItem(Document):
++	"""Another item a station may pack, with its own weight and count settings."""
+diff --git a/ob_packstation/tests/test_api.py b/ob_packstation/tests/test_api.py
+index d11ea6e..8e726b9 100644
+--- a/ob_packstation/tests/test_api.py
++++ b/ob_packstation/tests/test_api.py
+@@ -64,35 +64,123 @@ class TestStationApi(IntegrationTestCase):
+ 			"tolerance_grams": 10,
+ 			"is_partial": 0,
+ 			"closed_at": "2026-12-08 10:30:00",
+ 			"reprint_count": 0,
+ 			"packs": [
+ 				{"sequence": index + 1, "weight_grams": weight, "weighed_at": "2026-12-08 10:00:00"}
+ 				for index, weight in enumerate(weights)
+ 			],
+ 		}
+ 
++	def default_item_config(self):
++		return {
++			"item": self.item,
++			"item_name": frappe.db.get_value("Item", self.item, "item_name"),
++			"target_weight_grams": 500,
++			"tolerance_grams": 10,
++			"packs_per_carton": 12,
++			"items_per_pack": 100,
++		}
++
++	def add_station_item(self, item, enabled=1, **values):
++		frappe.set_user("Administrator")
++		station = frappe.get_doc("Pack Station", "API1")
++		row = {
++			"item": item,
++			"target_weight_grams": 4500,
++			"tolerance_grams": 100,
++			"packs_per_carton": 6,
++			"items_per_pack": 24,
++			"enabled": enabled,
++		}
++		row.update(values)
++		station.append("items", row)
++		station.save(ignore_permissions=True)
++		frappe.set_user(self.user)
++		return row
++
+ 	def test_get_station_config_returns_item_master_values(self):
+ 		config = get_station_config()
+ 		self.assertEqual(
+ 			config,
+ 			{
+ 				"station_code": "API1",
+-				"item": self.item,
+-				"item_name": frappe.db.get_value("Item", self.item, "item_name"),
+-				"target_weight_grams": 500,
+-				"tolerance_grams": 10,
+-				"packs_per_carton": 12,
+-				"items_per_pack": 100,
++				**self.default_item_config(),
++				"default_item": self.item,
++				"items": [self.default_item_config()],
+ 			},
+ 		)
+ 
++	def test_get_station_config_lists_enabled_items_after_the_default_and_keeps_the_old_keys(self):
++		second = self.make_item("API-SECOND-ITEM")
++		self.add_station_item(second)
++		self.add_station_item(self.make_item("API-DISABLED-ITEM"), enabled=0)
++		config = get_station_config()
++		self.assertEqual(config["default_item"], self.item)
++		self.assertEqual(
++			config["items"],
++			[
++				self.default_item_config(),
++				{
++					"item": second,
++					"item_name": second,
++					"target_weight_grams": 4500,
++					"tolerance_grams": 100,
++					"packs_per_carton": 6,
++					"items_per_pack": 24,
++				},
++			],
++		)
++		for key, value in self.default_item_config().items():
++			self.assertEqual(config[key], value, key)
++
++	def test_items_whose_item_master_is_disabled_are_not_listed(self):
++		second = self.make_item("API-RETIRED-ITEM")
++		self.add_station_item(second)
++		frappe.db.set_value("Item", second, "disabled", 1)
++		self.assertEqual([row["item"] for row in get_station_config()["items"]], [self.item])
++
++	def test_carton_of_a_listed_item_is_accepted_without_a_flag_and_checked_against_its_row(self):
++		second = self.make_item("API-SECOND-ITEM")
++		self.add_station_item(second)
++		payload = self.payload(weights=(4500,) * 6)
++		payload.update(item=second, items_per_pack=24, qty=144, target_weight_grams=4500, tolerance_grams=100)
++		self.assertTrue(receive_carton(payload)["created"])
++		carton = frappe.get_doc("Carton", "API1-0001")
++		self.assertEqual((carton.item, carton.target_weight_grams, carton.tolerance_grams), (second, 4500, 100))
++		self.assertEqual((carton.items_per_pack, carton.qty), (24, 144))
++		self.assertFalse(carton.item_differs_from_station)
++		self.assertFalse(carton.review_note)
++
++	def test_partial_carton_of_a_listed_item_is_noted_against_its_row_count(self):
++		second = self.make_item("API-SECOND-ITEM")
++		self.add_station_item(second)
++		payload = self.payload(weights=(4500,) * 6)
++		payload.update(item=second, items_per_pack=24, qty=144, is_partial=1)
++		receive_carton(payload)
++		self.assertIn("6", frappe.db.get_value("Carton", "API1-0001", "review_note"))
++
++	def test_carton_of_a_disabled_listed_item_is_accepted_and_flagged(self):
++		second = self.make_item("API-PAUSED-ITEM")
++		self.add_station_item(second, enabled=0)
++		payload = self.payload()
++		payload["item"] = second
++		self.assertTrue(receive_carton(payload)["created"])
++		carton = frappe.get_doc("Carton", "API1-0001")
++		self.assertTrue(carton.item_differs_from_station)
++		self.assertIn("API-PAUSED-ITEM", carton.review_note)
++
++	def test_payload_with_packs_per_carton_snapshot_is_accepted(self):
++		payload = self.payload()
++		payload["packs_per_carton"] = 12
++		self.assertTrue(receive_carton(payload)["created"])
++
+ 	def test_receive_carton_creates_record_and_touches_station(self):
+ 		result = receive_carton(self.payload())
+ 		self.assertEqual(result, {"carton_code": "API1-0001", "created": True})
+ 		carton = frappe.get_doc("Carton", "API1-0001")
+ 		self.assertEqual(carton.station, "API1")
+ 		self.assertEqual(len(carton.packs), 2)
+ 		self.assertTrue(carton.received_at)
+ 		self.assertTrue(frappe.db.get_value("Pack Station", "API1", "last_seen"))
+ 
+ 	def test_receive_carton_is_idempotent(self):
+diff --git a/ob_packstation/tests/test_doctypes.py b/ob_packstation/tests/test_doctypes.py
+index 323a286..bceec91 100644
+--- a/ob_packstation/tests/test_doctypes.py
++++ b/ob_packstation/tests/test_doctypes.py
+@@ -185,10 +185,84 @@ class TestDoctypes(IntegrationTestCase):
+ 
+ 		self.make_carton("T1-0015", [500] * 4).insert()
+ 		frappe.db.sql("update `tabCarton` set items_per_pack = 0, qty = 0 where name = 'T1-0015'")
+ 		frappe.db.sql("update `tabPack Station` set items_per_pack = 0 where name = 'T1'")
+ 		execute()
+ 		self.assertEqual(frappe.db.get_value("Carton", "T1-0015", ["items_per_pack", "qty"]), (1, 4))
+ 		self.assertEqual(frappe.db.get_value("Pack Station", "T1", "items_per_pack"), 1)
+ 		carton = frappe.get_doc("Carton", "T1-0015")
+ 		carton.status = "Voided"
+ 		carton.save()
++
++	def station_with_row(self, **values):
++		row = {
++			"item": self.other_item(),
++			"target_weight_grams": 4500,
++			"tolerance_grams": 100,
++			"packs_per_carton": 6,
++			"items_per_pack": 24,
++		}
++		row.update(values)
++		station = frappe.get_doc("Pack Station", "T1")
++		station.append("items", row)
++		return station
++
++	def other_item(self, index=0):
++		return frappe.get_all("Item", filters={"name": ["!=", self.item]}, limit=index + 1, pluck="name")[index]
++
++	def test_station_items_are_a_child_table_of_item_settings(self):
++		station = self.station_with_row()
++		station.save()
++		station.reload()
++		self.assertEqual(len(station.items), 1)
++		row = station.items[0]
++		self.assertEqual((row.target_weight_grams, row.tolerance_grams, row.packs_per_carton, row.items_per_pack), (4500, 100, 6, 24))
++		self.assertEqual(row.enabled, 1)
++		meta = frappe.get_meta("Pack Station Item")
++		self.assertTrue(meta.istable)
++		self.assertEqual(meta.get_field("item").options, "Item")
++		self.assertEqual(frappe.get_meta("Pack Station").get_field("items").options, "Pack Station Item")
++
++	def test_station_item_rows_are_validated_like_the_station_settings(self):
++		for values in (
++			{"target_weight_grams": 0},
++			{"target_weight_grams": -5},
++			{"tolerance_grams": 0},
++			{"tolerance_grams": -1},
++			{"tolerance_grams": 4500},
++			{"tolerance_grams": 5000},
++			{"items_per_pack": 0},
++			{"packs_per_carton": 0},
++			{"packs_per_carton": -2},
++		):
++			with self.assertRaises(ValidationError, msg=str(values)):
++				self.station_with_row(**values).save()
++			self.assertFalse(frappe.get_all("Pack Station Item", filters={"parent": "T1"}))
++
++	def test_an_item_is_listed_once_per_station(self):
++		station = self.station_with_row()
++		station.append("items", dict(station.items[0].as_dict(), name=None, idx=None))
++		with self.assertRaises(ValidationError):
++			station.save()
++		with self.assertRaises(ValidationError):
++			self.station_with_row(item=self.item).save()
++
++	def test_a_station_item_must_exist(self):
++		with self.assertRaises(ValidationError):
++			self.station_with_row(item="NO-SUCH-ITEM-T16").save()
++
++	def test_the_same_item_may_be_listed_on_two_stations(self):
++		self.station_with_row().save()
++		second = frappe.get_doc(
++			{
++				"doctype": "Pack Station",
++				"station_code": "T4",
++				"item": self.item,
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"packs_per_carton": 12,
++				"items": [{"item": self.other_item(), "target_weight_grams": 400, "tolerance_grams": 5,
++					"packs_per_carton": 8, "items_per_pack": 1}],
++			}
++		).insert()
++		self.assertEqual(len(second.items), 1)
++

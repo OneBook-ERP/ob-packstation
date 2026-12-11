@@ -1,0 +1,1094 @@
+# Review package: 80f061a..HEAD
+
+## Commits
+3763844 fix: cancel posting action, escaped report text and report edge cases
+
+## Files changed
+ ob_packstation/api.py                              |  22 ++-
+ .../cartons_per_station/cartons_per_station.json   |   4 +-
+ .../pieces_per_item/pieces_per_item.json           |   4 +-
+ .../cartons_waiting_to_post.json                   |   4 +-
+ .../report/carton_register/carton_register.py      |   3 +-
+ .../report/label_exceptions/label_exceptions.js    |   2 +-
+ .../report/label_exceptions/label_exceptions.py    |  14 +-
+ .../posting_exceptions/posting_exceptions.js       | 149 +++++++++++-----
+ .../posting_exceptions/posting_exceptions.py       |   5 +-
+ .../report/station_health/station_health.py        |  21 ++-
+ ob_packstation/reports.py                          |  33 +++-
+ ob_packstation/stock_posting.py                    |  46 +++++
+ ob_packstation/tests/test_api.py                   |  40 +++++
+ ob_packstation/tests/test_reports.py               | 192 +++++++++++++++++++++
+ 14 files changed, 466 insertions(+), 73 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index 43d9208..3f5c524 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -1,16 +1,16 @@
+ from zoneinfo import ZoneInfo
+ 
+ import frappe
+ from frappe import _
+ from frappe.exceptions import DuplicateEntryError
+-from frappe.utils import get_datetime, get_system_timezone, now_datetime
++from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
+ 
+ from ob_packstation import credentials, stock_posting
+ 
+ LOOKUP_FIELDS = [
+ 	"name",
+ 	"item",
+ 	"pack_count",
+ 	"qty",
+ 	"total_weight_grams",
+ 	"closed_at",
+@@ -281,26 +281,37 @@ def read_sync_pending(value) -> int | None:
+ 		value = int(value.strip())
+ 	if isinstance(value, int) and 0 <= value <= SYNC_PENDING_LIMIT:
+ 		return value
+ 	return None
+ 
+ 
+ def read_device_state(value) -> str | None:
+ 	return value if isinstance(value, str) and value in DEVICE_STATES else None
+ 
+ 
++# Characters that could make a stored version markup on a desk page (reports render cells as HTML).
++MARKUP_CHARACTERS = set("<>&\"'")
++
++
+ def read_version(value) -> str | None:
+-	"""Printable text, cut to its cap; blank or anything else is left out."""
++	"""Printable text without markup characters, cut to its cap; blank or anything else is left out."""
+ 	if not isinstance(value, str):
+ 		return None
+ 	value = value.strip()[:VERSION_LIMIT]
+-	return value if value and value.isprintable() else None
++	if not value or not value.isprintable() or MARKUP_CHARACTERS & set(value):
++		return None
++	return value
++
++
++def plain_text(value: str) -> str:
++	"""Free text typed on a station, without HTML: tags are removed, then any stray angle bracket."""
++	return " ".join(strip_html_tags(value).replace("<", " ").replace(">", " ").split())
+ 
+ 
+ def changed_telemetry(station: frappe._dict, telemetry: dict) -> dict:
+ 	"""The telemetry values that differ from the stored ones (nothing to read when none sent)."""
+ 	if not telemetry:
+ 		return {}
+ 	stored = frappe.db.get_value("Pack Station", station.name, list(telemetry), as_dict=True)
+ 	return {field: value for field, value in telemetry.items() if stored.get(field) != value}
+ 
+ 
+@@ -555,28 +566,29 @@ def update_label(carton_code, label_status, label_printed_at, skipped_by=None, r
+ def read_label(label_status, label_printed_at, skipped_by, reason) -> dict:
+ 	"""The label outcome as Carton values, or ValidationError when it is not a complete outcome."""
+ 	if label_status not in LABEL_STATUSES:
+ 		frappe.throw(_("label_status must be Printed or Skipped"), frappe.ValidationError)
+ 	if not isinstance(label_printed_at, str) or not label_printed_at:
+ 		frappe.throw(_("label_printed_at is required"), frappe.ValidationError)
+ 	if skipped_by is not None and not isinstance(skipped_by, str):
+ 		frappe.throw(_("skipped_by must be text"), frappe.ValidationError)
+ 	if reason is not None and not isinstance(reason, str):
+ 		frappe.throw(_("reason must be text"), frappe.ValidationError)
+-	if label_status == "Skipped" and not (reason or "").strip():
++	reason = plain_text(reason or "")
++	if label_status == "Skipped" and not reason:
+ 		frappe.throw(_("A skipped label needs a reason"), frappe.ValidationError)
+ 	skipped = label_status == "Skipped"
+ 	return {
+ 		"label_status": label_status,
+ 		"label_printed_at": to_system_datetime(label_printed_at, "label_printed_at"),
+ 		"label_skipped_by": (skipped_by or None) if skipped else None,
+-		"label_skip_reason": reason.strip() if skipped else None,
++		"label_skip_reason": reason if skipped else None,
+ 	}
+ 
+ 
+ def label_values(label: dict) -> tuple[dict, list[str]]:
+ 	"""Carton values for a label outcome, and a review note for a skipper the ERP does not know."""
+ 	skipper = label["label_skipped_by"]
+ 	if skipper and not frappe.db.exists("Pack Operator", skipper):
+ 		return {**label, "label_skipped_by": None}, [
+ 			_("label_skipped_by {0} is not a Pack Operator").format(skipper)
+ 		]
+diff --git a/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json b/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json
+index 0b4d083..0e706e6 100644
+--- a/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json
++++ b/ob_packstation/pack_station/dashboard_chart/cartons_per_station/cartons_per_station.json
+@@ -1,27 +1,27 @@
+ {
+  "chart_name": "Cartons per Station",
+  "chart_type": "Group By",
+  "color": "#5E64FF",
+  "creation": "2026-12-09 22:00:00.000000",
+  "docstatus": 0,
+  "doctype": "Dashboard Chart",
+  "document_type": "Carton",
+  "dynamic_filters_json": "[]",
+- "empty_state_message": "Closed cartons per station over the last 30 days.",
++ "empty_state_message": "Closed cartons per station over the last 31 days (today and the 30 days before).",
+  "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
+  "group_by_based_on": "station",
+  "group_by_type": "Count",
+  "idx": 0,
+  "is_public": 1,
+  "is_standard": 1,
+- "modified": "2026-12-09 22:00:00.000000",
++ "modified": "2026-12-09 23:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Pack Station",
+  "name": "Cartons per Station",
+  "number_of_groups": 0,
+  "owner": "Administrator",
+  "roles": [
+   {
+    "role": "Pack Station Manager"
+   },
+   {
+diff --git a/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json b/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json
+index 5e4fae2..1fb24ce 100644
+--- a/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json
++++ b/ob_packstation/pack_station/dashboard_chart/pieces_per_item/pieces_per_item.json
+@@ -1,28 +1,28 @@
+ {
+  "aggregate_function_based_on": "qty",
+  "chart_name": "Pieces per Item",
+  "chart_type": "Group By",
+  "color": "#7575FF",
+  "creation": "2026-12-09 22:00:00.000000",
+  "docstatus": 0,
+  "doctype": "Dashboard Chart",
+  "document_type": "Carton",
+  "dynamic_filters_json": "[]",
+- "empty_state_message": "Pieces packed per item over the last 30 days.",
++ "empty_state_message": "Pieces packed per item over the last 31 days (today and the 30 days before).",
+  "filters_json": "[[\"Carton\", \"status\", \"=\", \"Closed\", false], [\"Carton\", \"closed_at\", \"Timespan\", \"last 30 days\", false]]",
+  "group_by_based_on": "item",
+  "group_by_type": "Sum",
+  "idx": 0,
+  "is_public": 1,
+  "is_standard": 1,
+- "modified": "2026-12-09 22:00:00.000000",
++ "modified": "2026-12-09 23:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Pack Station",
+  "name": "Pieces per Item",
+  "number_of_groups": 0,
+  "owner": "Administrator",
+  "roles": [
+   {
+    "role": "Pack Station Manager"
+   },
+   {
+diff --git a/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json b/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json
+index 567cbc3..4e28790 100644
+--- a/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json
++++ b/ob_packstation/pack_station/number_card/cartons_waiting_to_post/cartons_waiting_to_post.json
+@@ -4,22 +4,22 @@
+  "creation": "2026-12-09 22:00:00.000000",
+  "docstatus": 0,
+  "doctype": "Number Card",
+  "document_type": "Carton",
+  "dynamic_filters_json": "[]",
+  "filters_json": "[[\"Carton\", \"stock_status\", \"in\", [\"Pending\", \"Draft\"], false]]",
+  "function": "Count",
+  "idx": 0,
+  "is_public": 1,
+  "is_standard": 1,
+- "label": "Cartons waiting to post",
+- "modified": "2026-12-09 22:00:00.000000",
++ "label": "Cartons Waiting to Post (incl. drafts)",
++ "modified": "2026-12-09 23:00:00.000000",
+  "modified_by": "Administrator",
+  "module": "Pack Station",
+  "name": "Cartons Waiting to Post",
+  "owner": "Administrator",
+  "report_function": "Sum",
+  "show_full_number": 1,
+  "show_percentage_stats": 0,
+  "stats_time_interval": "Daily",
+  "type": "Document Type"
+ }
+diff --git a/ob_packstation/pack_station/report/carton_register/carton_register.py b/ob_packstation/pack_station/report/carton_register/carton_register.py
+index 0a324f2..5b12bb8 100644
+--- a/ob_packstation/pack_station/report/carton_register/carton_register.py
++++ b/ob_packstation/pack_station/report/carton_register/carton_register.py
+@@ -3,20 +3,21 @@
+ import frappe
+ from frappe import _
+ 
+ from ob_packstation.reports import (
+ 	LABEL_STATUSES,
+ 	STOCK_STATUSES,
+ 	cartons,
+ 	choice,
+ 	day_range,
+ 	equal_conditions,
++	escape_text,
+ 	range_conditions,
+ )
+ 
+ DEFAULT_DAYS = 7
+ FIELDS = [
+ 	"name as carton",
+ 	"closed_at",
+ 	"station",
+ 	"item",
+ 	"operator",
+@@ -41,21 +42,21 @@ def execute(filters=None):
+ 		filters,
+ 		{
+ 			"station": "station",
+ 			"item": "item",
+ 			"operator": "operator",
+ 			"stock_status": "stock_status",
+ 			"label_status": "label_status",
+ 		},
+ 	)
+ 	rows, message = cartons(FIELDS, conditions)
+-	return columns(), rows, message
++	return columns(), escape_text(rows, columns()), message
+ 
+ 
+ def columns():
+ 	return [
+ 		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
+ 		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
+ 		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
+ 		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
+ 		{"fieldname": "operator", "label": _("Operator"), "fieldtype": "Data", "width": 110},
+ 		{"fieldname": "status", "label": _("Status"), "fieldtype": "Data", "width": 80},
+diff --git a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js
+index 62f0561..7a32fb5 100644
+--- a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js
++++ b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.js
+@@ -1,18 +1,18 @@
+ // Skipped labels: the station supervisor who skipped each one and the reason they gave.
+ frappe.query_reports["Label Exceptions"] = {
+ 	filters: [
+ 		{
+ 			fieldname: "from_date",
+ 			label: __("From Date"),
+ 			fieldtype: "Date",
+-			default: frappe.datetime.add_days(frappe.datetime.get_today(), -29),
++			default: frappe.datetime.add_days(frappe.datetime.get_today(), -30),
+ 			reqd: 1,
+ 		},
+ 		{
+ 			fieldname: "to_date",
+ 			label: __("To Date"),
+ 			fieldtype: "Date",
+ 			default: frappe.datetime.get_today(),
+ 			reqd: 1,
+ 		},
+ 		{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
+diff --git a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py
+index e905666..cfa213c 100644
+--- a/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py
++++ b/ob_packstation/pack_station/report/label_exceptions/label_exceptions.py
+@@ -1,39 +1,47 @@
+ """Label Exceptions: cartons whose label was skipped, who skipped it and why."""
+ 
+ import frappe
+ from frappe import _
+ 
+-from ob_packstation.reports import cartons, day_range, equal_conditions, operator_names, range_conditions
++from ob_packstation.reports import (
++	cartons,
++	day_range,
++	equal_conditions,
++	escape_text,
++	operator_names,
++	range_conditions,
++)
+ 
+-DEFAULT_DAYS = 30
++# Today and the 30 days before: the same window as the Labels Skipped card (Frappe's "last 30 days").
++DEFAULT_DAYS = 31
+ FIELDS = [
+ 	"name as carton",
+ 	"closed_at",
+ 	"station",
+ 	"item",
+ 	"operator",
+ 	"label_skipped_by",
+ 	"label_skip_reason",
+ 	"reprint_count",
+ ]
+ 
+ 
+ def execute(filters=None):
+ 	filters = frappe._dict(filters or {})
+ 	conditions = [["label_status", "=", "Skipped"], *range_conditions(*day_range(filters, DEFAULT_DAYS))]
+ 	conditions += equal_conditions(filters, {"station": "station", "skipped_by": "label_skipped_by"})
+ 	rows, message = cartons(FIELDS, conditions)
+ 	names = operator_names(row.label_skipped_by for row in rows)
+ 	for row in rows:
+ 		row.skipped_by_name = names.get(row.label_skipped_by)
+-	return columns(), rows, message
++	return columns(), escape_text(rows, columns()), message
+ 
+ 
+ def columns():
+ 	return [
+ 		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
+ 		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
+ 		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
+ 		{"fieldname": "label_skipped_by", "label": _("Skipped By"), "fieldtype": "Data", "width": 110},
+ 		{"fieldname": "skipped_by_name", "label": _("Skipped By Name"), "fieldtype": "Data", "width": 150},
+ 		{"fieldname": "label_skip_reason", "label": _("Reason"), "fieldtype": "Small Text", "width": 280},
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js
+index a529010..e2ab54b 100644
+--- a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js
++++ b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.js
+@@ -1,54 +1,117 @@
+-// Failed and Held cartons. Managers get a Repost button per row (the server checks the role too).
+-const OB_REPOST_ROLES = ["Pack Station Manager", "System Manager"];
++// Failed and Held cartons. Managers get Repost and Cancel posting buttons per row (the server
++// checks the role too). The report page is reused between visits and onload runs on each one, so
++// the click handlers are namespaced and rebound, never stacked. Everything is inside one function
++// so loading the script again declares nothing twice.
++(() => {
++	const MANAGER_ROLES = ["Pack Station Manager", "System Manager"];
++	const INDICATOR = { Posted: "green", Draft: "blue", Pending: "blue", Held: "orange", Failed: "red" };
++	const escape = (value) => frappe.utils.escape_html(value || "");
+ 
+-frappe.query_reports["Posting Exceptions"] = {
+-	filters: [
+-		{
+-			fieldname: "stock_status",
+-			label: __("Stock Status"),
+-			fieldtype: "Select",
+-			options: ["", "Failed", "Held"],
+-		},
+-		{ fieldname: "from_date", label: __("From Date"), fieldtype: "Date" },
+-		{ fieldname: "to_date", label: __("To Date"), fieldtype: "Date" },
+-		{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
+-		{ fieldname: "item", label: __("Item"), fieldtype: "Autocomplete", options: [] },
+-	],
++	function buttons(carton) {
++		const code = escape(carton);
++		return (
++			`<button class="btn btn-xs btn-default ob-repost" data-carton="${code}">${__("Repost")}</button> ` +
++			`<button class="btn btn-xs btn-default ob-cancel-posting" data-carton="${code}">${__(
++				"Cancel posting"
++			)}</button>`
++		);
++	}
+ 
+-	formatter(value, row, column, data, default_formatter) {
+-		if (column.fieldname === "repost") {
+-			if (!data || !data.repost || !frappe.user.has_role(OB_REPOST_ROLES)) return "";
+-			const carton = frappe.utils.escape_html(data.repost);
+-			return `<button class="btn btn-xs btn-default ob-repost" data-carton="${carton}">${__(
+-				"Repost"
+-			)}</button>`;
++	function show_result(carton, status) {
++		const indicator = INDICATOR[status] || "orange";
++		if (status === "Failed" || status === "Held") {
++			// The new reason is on the carton; show it, escaped, with a warning colour.
++			frappe.db.get_value("Carton", carton, "stock_error").then((r) => {
++				const error = escape(r.message && r.message.stock_error);
++				frappe.show_alert(
++					{
++						message: __("Carton {0} is {1} again: {2}", [escape(carton), __(status), error]),
++						indicator,
++					},
++					10
++				);
++			});
++			return;
+ 		}
+-		return default_formatter(value, row, column, data);
+-	},
++		frappe.show_alert({
++			message: __("Carton {0}: {1}", [escape(carton), __(status || "Pending")]),
++			indicator,
++		});
++	}
+ 
+-	onload(report) {
+-		frappe.xcall("ob_packstation.reports.filter_options").then((options) => {
+-			report.get_filter("station").set_data(options.stations);
+-			report.get_filter("item").set_data(options.items);
++	function repost(report, carton) {
++		frappe.confirm(__("Post carton {0} again now?", [escape(carton)]), () => {
++			frappe
++				.call({
++					method: "ob_packstation.stock_posting.repost_carton",
++					args: { code: carton },
++					freeze: true,
++				})
++				.then((r) => show_result(carton, r.message))
++				.finally(() => report.refresh());
+ 		});
+-		report.page.wrapper.on("click", ".ob-repost", (event) => {
+-			const carton = $(event.currentTarget).attr("data-carton");
+-			frappe.confirm(__("Post carton {0} again now?", [carton]), () => {
++	}
++
++	function cancel_posting(report, carton) {
++		frappe.prompt(
++			{ fieldname: "reason", label: __("Reason"), fieldtype: "Small Text", reqd: 1 },
++			({ reason }) => {
+ 				frappe
+ 					.call({
+-						method: "ob_packstation.stock_posting.repost_carton",
+-						args: { code: carton },
++						method: "ob_packstation.stock_posting.cancel_posting",
++						args: { carton, reason },
+ 						freeze: true,
+-						freeze_message: __("Posting {0}", [carton]),
+ 					})
+-					.then((r) => {
++					.then(() =>
+ 						frappe.show_alert({
+-							message: __("Carton {0}: {1}", [carton, r.message || __("queued")]),
+-							indicator: "green",
+-						});
+-						report.refresh();
+-					});
++							message: __("Posting of carton {0} cancelled", [escape(carton)]),
++							indicator: "orange",
++						})
++					)
++					.finally(() => report.refresh());
++			},
++			__("Cancel posting of carton {0}", [escape(carton)]),
++			__("Cancel posting")
++		);
++	}
++
++	frappe.query_reports["Posting Exceptions"] = {
++		filters: [
++			{
++				fieldname: "stock_status",
++				label: __("Stock Status"),
++				fieldtype: "Select",
++				options: ["", "Failed", "Held"],
++			},
++			{ fieldname: "from_date", label: __("From Date"), fieldtype: "Date" },
++			{ fieldname: "to_date", label: __("To Date"), fieldtype: "Date" },
++			{ fieldname: "station", label: __("Station"), fieldtype: "Autocomplete", options: [] },
++			{ fieldname: "item", label: __("Item"), fieldtype: "Autocomplete", options: [] },
++		],
++
++		formatter(value, row, column, data, default_formatter) {
++			if (column.fieldname === "repost") {
++				// data.carton is the raw code (a Link cell); the escaped text cells are not reused here.
++				if (!data || !data.carton || !frappe.user.has_role(MANAGER_ROLES)) return "";
++				return buttons(data.carton);
++			}
++			return default_formatter(value, row, column, data);
++		},
++
++		onload(report) {
++			frappe.xcall("ob_packstation.reports.filter_options").then((options) => {
++				report.get_filter("station").set_data(options.stations);
++				report.get_filter("item").set_data(options.items);
+ 			});
+-		});
+-	},
+-};
++			report.page.wrapper
++				.off("click.ob_repost")
++				.on("click.ob_repost", ".ob-repost", (event) =>
++					repost(report, $(event.currentTarget).attr("data-carton"))
++				)
++				.off("click.ob_cancel_posting")
++				.on("click.ob_cancel_posting", ".ob-cancel-posting", (event) =>
++					cancel_posting(report, $(event.currentTarget).attr("data-carton"))
++				);
++		},
++	};
++})();
+diff --git a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py
+index 9f8607b..0de3696 100644
+--- a/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py
++++ b/ob_packstation/pack_station/report/posting_exceptions/posting_exceptions.py
+@@ -5,20 +5,21 @@ index bounds the query, and a chosen range (at most MAX_DAYS) narrows it further
+ 
+ import frappe
+ from frappe import _
+ 
+ from ob_packstation.reports import (
+ 	EXCEPTION_STATUSES,
+ 	cartons,
+ 	choice,
+ 	day_range,
+ 	equal_conditions,
++	escape_text,
+ 	range_conditions,
+ )
+ 
+ FIELDS = [
+ 	"name as carton",
+ 	"closed_at",
+ 	"station",
+ 	"item",
+ 	"qty",
+ 	"stock_status",
+@@ -32,30 +33,30 @@ FIELDS = [
+ def execute(filters=None):
+ 	filters = frappe._dict(filters or {})
+ 	status = choice(filters, "stock_status", EXCEPTION_STATUSES)
+ 	conditions = [["stock_status", "in", [status] if status else list(EXCEPTION_STATUSES)]]
+ 	if filters.get("from_date") or filters.get("to_date"):
+ 		conditions += range_conditions(*day_range(filters, 30))
+ 	conditions += equal_conditions(filters, {"station": "station", "item": "item"})
+ 	rows, message = cartons(FIELDS, conditions)
+ 	for row in rows:
+ 		row.repost = row.carton
+-	return columns(), rows, message
++	return columns(), escape_text(rows, columns()), message
+ 
+ 
+ def columns():
+ 	return [
+ 		{"fieldname": "carton", "label": _("Carton"), "fieldtype": "Link", "options": "Carton", "width": 170},
+ 		{"fieldname": "stock_status", "label": _("Stock Status"), "fieldtype": "Data", "width": 100},
+ 		{"fieldname": "stock_error", "label": _("Error"), "fieldtype": "Small Text", "width": 320},
+ 		{"fieldname": "stock_attempts", "label": _("Attempts"), "fieldtype": "Int", "width": 80},
+-		{"fieldname": "repost", "label": _("Action"), "fieldtype": "Data", "width": 90},
++		{"fieldname": "repost", "label": _("Action"), "fieldtype": "Data", "width": 230},
+ 		{"fieldname": "closed_at", "label": _("Closed At"), "fieldtype": "Datetime", "width": 160},
+ 		{"fieldname": "station", "label": _("Station"), "fieldtype": "Data", "width": 90},
+ 		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
+ 		{"fieldname": "qty", "label": _("Pieces"), "fieldtype": "Int", "width": 80},
+ 		{
+ 			"fieldname": "work_order",
+ 			"label": _("Work Order"),
+ 			"fieldtype": "Link",
+ 			"options": "Work Order",
+ 			"width": 150,
+diff --git a/ob_packstation/pack_station/report/station_health/station_health.py b/ob_packstation/pack_station/report/station_health/station_health.py
+index 2f73479..b19f818 100644
+--- a/ob_packstation/pack_station/report/station_health/station_health.py
++++ b/ob_packstation/pack_station/report/station_health/station_health.py
+@@ -1,48 +1,55 @@
+-"""Station Health: when each station last called the server, and what it reported then."""
++"""Station Health: when each station last called the server, and what it reported then.
++
++Online means enabled and seen in the last ONLINE_MINUTES minutes, as on the Stations Online card."""
+ 
+ import frappe
+ from frappe import _
+ from frappe.query_builder.functions import Count
+ from frappe.utils import add_days, get_datetime, getdate, now_datetime
+ 
+-from ob_packstation.reports import ROW_LIMIT, online_since
++from ob_packstation import reports
++from ob_packstation.reports import escape_text, online_since
+ 
+ FIELDS = [
+ 	"name as station",
+ 	"enabled",
+ 	"item",
+ 	"last_seen",
+ 	"sync_pending",
+ 	"scale_state",
+ 	"printer_state",
+ 	"software_version",
+ ]
+ 
+ 
+ def execute(filters=None):
+ 	"""One row per station. The report's roles gate it: Pack Station Users may run it although they
+ 	cannot open Pack Station records, so stations are read without the doctype permission."""
+-	stations = frappe.qb.get_query("Pack Station", fields=FIELDS, order_by="name asc", limit=ROW_LIMIT).run(
+-		as_dict=True
+-	)
++	stations = frappe.qb.get_query(
++		"Pack Station", fields=FIELDS, order_by="name asc", limit=reports.ROW_LIMIT + 1
++	).run(as_dict=True)
+ 	if not stations:
+ 		return columns(), []
++	message = None
++	if len(stations) > reports.ROW_LIMIT:
++		stations = stations[: reports.ROW_LIMIT]
++		message = _("Showing the first {0} stations").format(reports.ROW_LIMIT)
+ 	now = now_datetime()
+ 	since = online_since()
+ 	today = cartons_today()
+ 	for row in stations:
+ 		seen = get_datetime(row.last_seen) if row.last_seen else None
+ 		row.minutes_since_seen = round((now - seen).total_seconds() / 60, 1) if seen else None
+-		row.online = int(bool(seen and seen >= since))
++		row.online = int(bool(row.enabled and seen and seen >= since))
+ 		row.cartons_today = today.get(row.station, 0)
+-	return columns(), stations
++	return columns(), escape_text(stations, columns()), message
+ 
+ 
+ def cartons_today() -> dict:
+ 	"""Closed cartons per station since midnight in the site timezone (uses the closed_at index)."""
+ 	carton = frappe.qb.DocType("Carton")
+ 	start = get_datetime(getdate())
+ 	rows = (
+ 		frappe.qb.from_(carton)
+ 		.select(carton.station, Count("*"))
+ 		.where(
+diff --git a/ob_packstation/reports.py b/ob_packstation/reports.py
+index 0b209c0..5e15c05 100644
+--- a/ob_packstation/reports.py
++++ b/ob_packstation/reports.py
+@@ -2,42 +2,65 @@
+ 
+ Queries are built with `frappe.qb` (values are parameters, never pasted into SQL). Carton queries
+ apply the session user's permissions; dates are whole days in the site timezone, the timezone
+ Frappe stores Datetime fields in; date ranges are bounded and results stop at ROW_LIMIT rows.
+ """
+ 
+ import datetime
+ 
+ import frappe
+ from frappe import _
+-from frappe.utils import add_days, get_datetime, getdate, now_datetime, nowdate
++from frappe.utils import add_days, escape_html, get_datetime, getdate, now_datetime, nowdate
+ 
+ REPORT_ROLES = ("Pack Station Manager", "Pack Station User", "System Manager")
+ MAX_DAYS = 366
+ ROW_LIMIT = 5000
+ ONLINE_MINUTES = 5
+ STOCK_STATUSES = ("Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled")
+ EXCEPTION_STATUSES = ("Failed", "Held")
+ LABEL_STATUSES = ("Pending", "Printed", "Skipped")
++TEXT_FIELDTYPES = ("Data", "Small Text", "Text")
+ 
+ 
+ def day_range(filters, default_days: int) -> tuple[datetime.datetime, datetime.datetime]:
+ 	"""[start, end) covering the whole From and To days; defaults to the last `default_days` days."""
+-	to_date = getdate(filters.get("to_date") or nowdate())
+-	from_date = getdate(filters.get("from_date") or add_days(to_date, 1 - default_days))
++	to_date = parse_date(filters.get("to_date") or nowdate(), _("To Date"))
++	from_date = parse_date(filters.get("from_date") or add_days(to_date, 1 - default_days), _("From Date"))
+ 	if from_date > to_date:
+ 		frappe.throw(_("From Date must be on or before To Date"))
+ 	if (to_date - from_date).days + 1 > MAX_DAYS:
+ 		frappe.throw(_("Choose a date range of at most {0} days").format(MAX_DAYS))
+ 	return get_datetime(from_date), get_datetime(add_days(to_date, 1))
+ 
+ 
++def parse_date(value, label: str) -> datetime.date:
++	"""The date, or a clear message for a value that is not one (a zero date, text, month 13)."""
++	try:
++		date = getdate(value)
++	except Exception:
++		date = None
++	if not date:
++		frappe.throw(_("{0} {1} is not a valid date").format(label, frappe.bold(escape_html(str(value)))))
++	return date
++
++
++def escape_text(rows, columns) -> list:
++	"""Escape the text cells: the report grid renders cell values as HTML, and some of this text was
++	typed on a station (a skip reason) or reported by it (device states, version)."""
++	fields = [column["fieldname"] for column in columns if column.get("fieldtype") in TEXT_FIELDTYPES]
++	for row in rows:
++		for field in fields:
++			if isinstance(row.get(field), str):
++				row[field] = escape_html(row[field])
++	return rows
++
++
+ def range_conditions(start, end) -> list:
+ 	return [["closed_at", ">=", start], ["closed_at", "<", end]]
+ 
+ 
+ def choice(filters, field: str, allowed) -> str | None:
+ 	value = filters.get(field)
+ 	if value and value not in allowed:
+ 		frappe.throw(_("{0} is not a valid {1}").format(value, frappe.unscrub(field)))
+ 	return value or None
+ 
+@@ -62,23 +85,23 @@ def cartons(fields, conditions, order_by="closed_at desc") -> tuple[list, str |
+ 		return rows[:ROW_LIMIT], message.format(ROW_LIMIT)
+ 	return rows, None
+ 
+ 
+ def online_since() -> datetime.datetime:
+ 	return now_datetime() - datetime.timedelta(minutes=ONLINE_MINUTES)
+ 
+ 
+ @frappe.whitelist()
+ def stations_online(filters=None) -> dict:
+-	"""Number card: stations that called the server in the last ONLINE_MINUTES minutes."""
++	"""Number card: enabled stations that called the server in the last ONLINE_MINUTES minutes."""
+ 	frappe.only_for(REPORT_ROLES)
+-	count = frappe.db.count("Pack Station", {"last_seen": [">=", online_since()]})
++	count = frappe.db.count("Pack Station", {"enabled": 1, "last_seen": [">=", online_since()]})
+ 	return {"value": count, "fieldtype": "Int", "route": ["query-report", "Station Health"]}
+ 
+ 
+ @frappe.whitelist()
+ def filter_options() -> dict:
+ 	"""Choices for the station, item and operator filters of the reports.
+ 
+ 	Pack Station Users read cartons and reports but not stations, items or operators, so the report
+ 	filters are Autocomplete fields filled from here rather than Link fields (a Link filter needs
+ 	read access to the linked record)."""
+diff --git a/ob_packstation/stock_posting.py b/ob_packstation/stock_posting.py
+index cb487a4..ce068b5 100644
+--- a/ob_packstation/stock_posting.py
++++ b/ob_packstation/stock_posting.py
+@@ -859,27 +859,73 @@ def repost(code: str) -> str:
+ 		frappe.throw(
+ 			_("Only a Failed, Held or Cancelled carton can be reposted; carton {0} is {1}").format(
+ 				code, state.stock_status
+ 			)
+ 		)
+ 	record(code, {"stock_status": PENDING, "stock_attempts": 0})
+ 	carton.add_comment("Info", _("Reposted by {0} (was {1})").format(frappe.session.user, state.stock_status))
+ 	return post_carton(code)
+ 
+ 
++CANCELLABLE = (FAILED, HELD, PENDING)
++
++
++@frappe.whitelist(methods=["POST"])
++def cancel_posting(carton: str, reason: str | None = None) -> str:
++	"""Give up posting a Failed, Held or Pending carton (Pack Station Manager); it becomes Cancelled.
++
++	Never touches a Stock Entry: a carton with one is refused (cancel the entry in ERPNext instead).
++	Repost can bring the carton back later."""
++	frappe.only_for(("Pack Station Manager", "System Manager"))
++	reason = " ".join((reason or "").split())
++	if not reason:
++		frappe.throw(_("Give a reason for cancelling the posting"))
++	with explain_retry(RETRY_MESSAGES["cancel"]):
++		return cancel(carton, reason)
++
++
++def cancel(code: str, reason: str) -> str:
++	state, carton = lock_carton(code)
++	if not state:
++		raise frappe.DoesNotExistError(_("Carton {0} not found").format(code))
++	if state.stock_entry:
++		frappe.throw(
++			_("Carton {0} has Stock Entry {1}; cancel that entry in ERPNext instead").format(
++				code, state.stock_entry
++			)
++		)
++	if state.stock_status not in CANCELLABLE:
++		frappe.throw(
++			_("Only a Failed, Held or Pending carton's posting can be cancelled; carton {0} is {1}").format(
++				code, state.stock_status
++			)
++		)
++	note = _("Posting cancelled by {0} (was {1}): {2}").format(
++		frappe.session.user, state.stock_status, reason
++	)
++	stored = record(code, {"stock_status": CANCELLED, "stock_error": note[:ERROR_LENGTH]})
++	carton.add_comment("Info", frappe.utils.escape_html(note))
++	return stored
++
++
+ # What a web action says when it meets a retryable error: the changed row, else a lock conflict.
+ RETRY_MESSAGES = {
+ 	"post": {
+ 		StaleWorkOrder: _lt("The Work Order changed while posting - post it again"),
+ 		StaleCarton: _lt("The carton changed while posting - post it again"),
+ 		None: _lt("Another posting was busy with this carton or its Work Order - post it again"),
+ 	},
++	"cancel": {
++		StaleWorkOrder: _lt("The Work Order changed - cancel the posting again"),
++		StaleCarton: _lt("The carton changed while cancelling - cancel it again"),
++		None: _lt("Another posting was busy with this carton - cancel it again"),
++	},
+ 	"pin": {
+ 		StaleWorkOrder: _lt("The Work Order changed while pinning - pin it again"),
+ 		StaleCarton: _lt("The carton changed while pinning - pin it again"),
+ 		None: _lt("Another posting was busy with this carton or its Work Order - pin it again"),
+ 	},
+ }
+ 
+ 
+ @contextmanager
+ def explain_retry(messages: dict):
+diff --git a/ob_packstation/tests/test_api.py b/ob_packstation/tests/test_api.py
+index 873ab69..ea06d94 100644
+--- a/ob_packstation/tests/test_api.py
++++ b/ob_packstation/tests/test_api.py
+@@ -811,10 +811,50 @@ class TestStationApi(IntegrationTestCase):
+ 			battery_state="low",
+ 		)
+ 		self.assertEqual(reply["station_code"], "API1")
+ 		self.assertEqual(self.telemetry().sync_pending, 5)
+ 
+ 	def test_telemetry_fields_are_read_only_on_the_station_form(self):
+ 		meta = frappe.get_meta("Pack Station")
+ 		for fieldname in self.TELEMETRY:
+ 			with self.subTest(fieldname=fieldname):
+ 				self.assertTrue(meta.get_field(fieldname).read_only)
++
++	# --- Task 6 fix round: markup from a station never reaches the database as markup ------------
++
++	XSS = '<img src=x onerror="alert(1)">'
++
++	def test_a_version_with_markup_characters_is_dropped(self):
++		get_station_config(software_version="1.0")
++		for bad in (self.XSS, "1.0 & co", '1.0"', "1.0'", "1<2", "2>1"):
++			with self.subTest(version=bad):
++				get_station_config(software_version=bad)
++				self.assertEqual(self.telemetry().software_version, "1.0")
++		get_station_config(software_version="1.2.3-rc1+build.7")
++		self.assertEqual(self.telemetry().software_version, "1.2.3-rc1+build.7")
++
++	def test_a_skip_reason_keeps_its_text_but_loses_markup(self):
++		receive_carton(self.payload())
++		update_label(
++			"API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, f"Jam {self.XSS} on <b>roll</b> & reload"
++		)
++		reason = self.label_row().label_skip_reason
++		for character in "<>":
++			self.assertNotIn(character, reason)
++		self.assertNotIn("onerror", reason)
++		for text in ("Jam", "roll", "& reload"):
++			self.assertIn(text, reason)
++
++	def test_a_skip_reason_sent_with_the_carton_loses_markup(self):
++		payload = self.payload()
++		payload.update(
++			label_status="Skipped",
++			label_printed_at="2026-12-08T10:30:00Z",
++			label_skip_reason=f"{self.XSS}Printer offline",
++		)
++		receive_carton(payload)
++		self.assertEqual(self.label_row().label_skip_reason, "Printer offline")
++
++	def test_a_skip_reason_that_is_only_markup_is_refused(self):
++		receive_carton(self.payload())
++		with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
++			update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
+diff --git a/ob_packstation/tests/test_reports.py b/ob_packstation/tests/test_reports.py
+index 4acd478..c916d0f 100644
+--- a/ob_packstation/tests/test_reports.py
++++ b/ob_packstation/tests/test_reports.py
+@@ -5,20 +5,21 @@ from unittest.mock import patch
+ 
+ import frappe
+ from frappe.desk.doctype.dashboard_chart.dashboard_chart import get as get_chart
+ from frappe.desk.doctype.number_card.number_card import get_result
+ from frappe.desk.query_report import run
+ from frappe.modules.import_file import import_file_by_path
+ from frappe.tests import IntegrationTestCase
+ from frappe.utils import add_days, add_to_date, getdate, now_datetime
+ 
+ from ob_packstation import reports
++from ob_packstation.stock_posting import cancel_posting, repost_carton
+ from ob_packstation.tests.site_settings import use_default_settings
+ 
+ REPORTS = ("Carton Register", "Station Health", "Posting Exceptions", "Label Exceptions")
+ REPORT_ROLES = {"Pack Station Manager", "Pack Station User", "System Manager"}
+ CARDS = {
+ 	"Cartons Today": "today",
+ 	"Pieces Today": "pieces",
+ 	"Cartons Waiting to Post": "waiting",
+ 	"Failed Postings": "failed",
+ 	"Held No Work Order": "held",
+@@ -523,10 +524,201 @@ class TestPackStationReports(IntegrationTestCase):
+ 		frappe.set_user(self.make_user("psr-options@example.com", "Pack Station User"))
+ 		options = reports.filter_options()
+ 		self.assertIn(self.station, options["stations"])
+ 		item_values = [option["value"] for option in options["items"]]
+ 		self.assertIn(self.items[0], item_values)
+ 		self.assertIn(self.items[1], item_values)
+ 		self.assertIn(
+ 			{"value": self.operator, "label": f"{self.operator}: Name {self.operator}"}, options["operators"]
+ 		)
+ 		self.assertEqual(json.loads(json.dumps(options)), options)
++
++	# -- fix round 1 --------------------------------------------------------------
++
++	def test_waiting_card_says_it_counts_drafts(self):
++		self.assertEqual(
++			frappe.db.get_value("Number Card", "Cartons Waiting to Post", "label"),
++			"Cartons Waiting to Post (incl. drafts)",
++		)
++
++	def test_group_by_charts_describe_their_31_day_window(self):
++		for name in ("Cartons per Station", "Pieces per Item"):
++			message = frappe.db.get_value("Dashboard Chart", name, "empty_state_message")
++			self.assertIn("31 days", message, name)
++
++	def test_label_exceptions_default_to_the_cards_31_days(self):
++		inside = self.make_carton(
++			self.at(add_days(self.today, -30)), label_status="Skipped", label_skip_reason="Jam"
++		)
++		outside = self.make_carton(
++			self.at(add_days(self.today, -31)), label_status="Skipped", label_skip_reason="Jam"
++		)
++		rows, _columns, _message = self.run_report("Label Exceptions", station=self.station)
++		self.assertIn(inside, self.names(rows))
++		self.assertNotIn(outside, self.names(rows))
++
++	def test_a_bad_date_gives_a_friendly_message(self):
++		for name in ("Carton Register", "Label Exceptions", "Posting Exceptions"):
++			for bad in ("0000-00-00", "not-a-date", "2026-13-45"):
++				with self.subTest(report=name, date=bad):
++					with self.assertRaisesRegex(frappe.ValidationError, "is not a valid date"):
++						self.run_report(name, from_date=bad, to_date=self.today)
++					with self.assertRaisesRegex(frappe.ValidationError, "is not a valid date"):
++						self.run_report(name, from_date=self.today, to_date=bad)
++
++	def test_a_disabled_station_is_never_online(self):
++		before = reports.stations_online()["value"]
++		frappe.db.set_value(
++			"Pack Station",
++			self.station,
++			{"last_seen": add_to_date(now_datetime(), minutes=-1), "enabled": 0},
++		)
++		rows, _columns, _message = self.run_report("Station Health")
++		self.assertEqual({row["station"]: row for row in rows}[self.station]["online"], 0)
++		self.assertEqual(reports.stations_online()["value"], before)
++
++	def test_station_health_says_when_it_stops_at_the_row_limit(self):
++		with patch.object(reports, "ROW_LIMIT", 1):
++			rows, _columns, message = self.run_report("Station Health")
++		self.assertEqual(len(rows), 1)
++		self.assertIn("first 1", message)
++
++	# -- markup in report cells ------------------------------------------------
++
++	XSS = '<img src=x onerror="alert(1)">'
++
++	def assert_text_cells_escaped(self, name, rows, columns):
++		text = {c["fieldname"] for c in columns if c.get("fieldtype") in ("Data", "Small Text", "Text")}
++		self.assertTrue(rows, name)
++		for row in rows:
++			for field in text:
++				value = row.get(field)
++				if isinstance(value, str):
++					self.assertNotIn("<", value, f"{name}.{field}")
++					self.assertNotIn('"', value, f"{name}.{field}")
++
++	def test_station_written_text_is_escaped_in_every_report(self):
++		carton = self.make_carton(
++			stock_status="Failed", label_status="Skipped", label_skip_reason="Jam", stock_error="x"
++		)
++		frappe.db.set_value(
++			"Carton",
++			carton,
++			{
++				"operator": self.XSS,
++				"label_skipped_by": self.XSS,
++				"label_skip_reason": self.XSS,
++				"stock_error": self.XSS,
++			},
++			update_modified=False,
++		)
++		frappe.db.set_value(
++			"Pack Station",
++			self.station,
++			{"scale_state": self.XSS, "printer_state": self.XSS, "software_version": self.XSS},
++		)
++		for name in REPORTS:
++			rows, columns, _message = self.run_report(name)
++			rows = [row for row in rows if row.get("carton") == carton or row.get("station") == self.station]
++			self.assert_text_cells_escaped(name, rows, columns)
++		rows, _columns, _message = self.run_report("Label Exceptions", station=self.station)
++		self.assertEqual(rows[0]["label_skip_reason"], frappe.utils.escape_html(self.XSS))
++
++	def test_names_cannot_carry_markup(self):
++		with self.assertRaises(frappe.NameError):
++			self.make_station(self.XSS, self.items[0])
++		with self.assertRaises(frappe.NameError):
++			self.make_operator(self.XSS)
++		with self.assertRaises(frappe.NameError):
++			frappe.get_doc(
++				{
++					"doctype": "Carton",
++					"carton_code": self.XSS,
++					"station": self.station,
++					"item": self.items[0],
++					"status": "Closed",
++					"target_weight_grams": 500,
++					"tolerance_grams": 10,
++					"packs_per_carton": 2,
++					"items_per_pack": 12,
++					"pack_count": 1,
++					"total_weight_grams": 500,
++					"packs": [{"sequence": 1, "weight_grams": 500}],
++					"closed_at": now_datetime(),
++				}
++			).insert()
++
++	# -- cancel posting ----------------------------------------------------------
++
++	def as_manager(self):
++		frappe.set_user(self.make_user("psr-manager@example.com", "Pack Station Manager"))
++
++	def test_cancel_posting_is_a_manager_post_action(self):
++		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[cancel_posting], ["POST"])
++		carton = self.make_carton(stock_status="Failed")
++		frappe.set_user(self.make_user("psr-reader@example.com", "Pack Station User"))
++		with self.assertRaises(frappe.PermissionError):
++			cancel_posting(carton, "No longer needed")
++		frappe.set_user("Administrator")
++		self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Failed")
++
++	def test_cancel_posting_of_failed_held_and_pending_cartons(self):
++		before = {name: self.card(name) for name in ("Failed Postings", "Held No Work Order")}
++		cartons = {
++			status: self.make_carton(stock_status=status, stock_error="Item has no valuation rate")
++			for status in ("Failed", "Held", "Pending")
++		}
++		self.as_manager()
++		for status, carton in cartons.items():
++			with self.subTest(status=status):
++				self.assertEqual(cancel_posting(carton, " Sample carton, not stock "), "Cancelled")
++				self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Cancelled")
++				comment = frappe.get_all(
++					"Comment",
++					filters={"reference_doctype": "Carton", "reference_name": carton},
++					pluck="content",
++				)
++				self.assertTrue(
++					any(
++						"Sample carton, not stock" in text and "psr-manager@example.com" in text
++						for text in comment
++					),
++					comment,
++				)
++		frappe.set_user("Administrator")
++		rows, _columns, _message = self.run_report("Posting Exceptions", station=self.station)
++		self.assertEqual(rows, [])
++		self.assertEqual({name: self.card(name) for name in before}, before)
++
++	def test_cancel_posting_refuses_other_statuses_entries_and_a_blank_reason(self):
++		others = {
++			status: self.make_carton(stock_status=status)
++			for status in ("Posted", "Draft", "Not Applicable", "Cancelled")
++		}
++		linked = self.make_carton(stock_status="Failed", stock_entry="MAT-STE-PSR-0001")
++		failed = self.make_carton(stock_status="Failed")
++		self.as_manager()
++		for status, carton in others.items():
++			with self.subTest(status=status), self.assertRaises(frappe.ValidationError):
++				cancel_posting(carton, "Why")
++			self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), status)
++		with self.assertRaisesRegex(frappe.ValidationError, "MAT-STE-PSR-0001"):
++			cancel_posting(linked, "Why")
++		self.assertEqual(frappe.db.get_value("Carton", linked, "stock_status"), "Failed")
++		for reason in ("", "   ", None):
++			with self.subTest(reason=reason), self.assertRaises(frappe.ValidationError):
++				cancel_posting(failed, reason)
++		self.assertEqual(frappe.db.get_value("Carton", failed, "stock_status"), "Failed")
++		with self.assertRaises(frappe.DoesNotExistError):
++			cancel_posting("PSR-NOPE", "Why")
++
++	def test_a_cancelled_posting_can_be_reposted(self):
++		carton = self.make_carton(stock_status="Held")
++		self.as_manager()
++		cancel_posting(carton, "Wrong item")
++		with (
++			patch("ob_packstation.stock_posting.posting_enabled", return_value=True),
++			patch("ob_packstation.stock_posting.post_carton", return_value="Pending") as post,
++		):
++			self.assertEqual(repost_carton(carton), "Pending")
++		post.assert_called_once_with(carton)
++		self.assertEqual(frappe.db.get_value("Carton", carton, "stock_status"), "Pending")

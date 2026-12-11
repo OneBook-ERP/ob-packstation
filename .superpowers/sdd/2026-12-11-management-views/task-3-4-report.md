@@ -1,0 +1,8 @@
+# Tasks 3 and 4 report: Day-End Stock and Station Downtime
+
+Commits: 6bcfccf (Day-End Stock), 70032e1 (Station Downtime). Full suite: 620 tests OK (was 539 + earlier tasks), run after the last commit.
+
+Day-End Stock (`ob_packstation/day_end_stock.py`): stock ledger sum (SLE, non-cancelled, posting_date <= date, company) per item/warehouse; sections Finished goods (all station items, stock items only), Raw material (items on the default BOMs of those items; warehouse = BOM row source / BOM default / Settings foil_warehouse), Scrap (get_scrap_item in scrap_warehouse or fg_warehouse). Configured warehouses always listed (0 when empty) plus any warehouse with stock at the date. Cartons section: Awaiting Shift Close/Pending/Held/Failed (current, Closed cartons) and packed on the date (cartons, pieces). Company filter defaults to the site default company. No Settings "foil item" field exists, so the foil comes from the BOMs.
+Station Downtime (`ob_packstation/downtime.py`): Offline/Scale/Printer rows clipped to the range and to now; Online excluded; Scale/Printer rows with state connected/simulated are healthy and excluded. One Total row per station first (offline/scale/printer minutes, minutes = their sum; kinds may overlap), then detail rows.
+Both reports: ref_doctype Carton / Station Status Log, REPORT_ROLES, escaped, Autocomplete filters filled by whitelisted role-gated methods; workspace Reports card (link_count 10) and sidebar updated, `modified` bumped; test_workspace/test_reports updated.
+Tests: test_day_end_stock.py (13), test_downtime.py (12); each seen failing first (import error, then SQL-function error and carton status reset fixed in fixtures).

@@ -1,0 +1,1687 @@
+# Review package: 3763844..HEAD
+
+## Commits
+735f912 feat: pack station workspace, desktop icon and desk actions
+
+## Files changed
+ ob_packstation/api.py                              |   9 +-
+ ob_packstation/desktop_icon/pack_station.json      |  30 ++
+ .../dock/ob_packstation/ob_packstation.json        |  24 ++
+ .../pack_station/doctype/carton/carton.js          |  92 +++++
+ .../pack_station/doctype/carton/carton.json        |   3 +-
+ .../pack_station/doctype/carton/carton.py          |   7 +
+ .../pack_station/doctype/carton/carton_list.js     |  38 ++
+ .../pack_station_settings/pack_station_settings.js | 111 +++++-
+ .../pack_station/print_format/__init__.py          |   0
+ .../print_format/carton_label/__init__.py          |   0
+ .../print_format/carton_label/carton_label.json    |  32 ++
+ .../sidebar/pack_station/pack_station.json         | 262 +++++++++++++
+ .../pack_station/workspace/packing/packing.json    | 316 +++++++++++++++
+ ob_packstation/stock_posting.py                    |  60 +++
+ ob_packstation/tests/test_api.py                   |  26 +-
+ ob_packstation/tests/test_workspace.py             | 423 +++++++++++++++++++++
+ 16 files changed, 1420 insertions(+), 13 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index 3f5c524..bfa5616 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -295,20 +295,24 @@ MARKUP_CHARACTERS = set("<>&\"'")
+ def read_version(value) -> str | None:
+ 	"""Printable text without markup characters, cut to its cap; blank or anything else is left out."""
+ 	if not isinstance(value, str):
+ 		return None
+ 	value = value.strip()[:VERSION_LIMIT]
+ 	if not value or not value.isprintable() or MARKUP_CHARACTERS & set(value):
+ 		return None
+ 	return value
+ 
+ 
++# Stored for a skipped label whose reason held only markup (nothing left once tags are removed).
++NO_TEXT_REASON = "(no text)"
++
++
+ def plain_text(value: str) -> str:
+ 	"""Free text typed on a station, without HTML: tags are removed, then any stray angle bracket."""
+ 	return " ".join(strip_html_tags(value).replace("<", " ").replace(">", " ").split())
+ 
+ 
+ def changed_telemetry(station: frappe._dict, telemetry: dict) -> dict:
+ 	"""The telemetry values that differ from the stored ones (nothing to read when none sent)."""
+ 	if not telemetry:
+ 		return {}
+ 	stored = frappe.db.get_value("Pack Station", station.name, list(telemetry), as_dict=True)
+@@ -566,23 +570,24 @@ def update_label(carton_code, label_status, label_printed_at, skipped_by=None, r
+ def read_label(label_status, label_printed_at, skipped_by, reason) -> dict:
+ 	"""The label outcome as Carton values, or ValidationError when it is not a complete outcome."""
+ 	if label_status not in LABEL_STATUSES:
+ 		frappe.throw(_("label_status must be Printed or Skipped"), frappe.ValidationError)
+ 	if not isinstance(label_printed_at, str) or not label_printed_at:
+ 		frappe.throw(_("label_printed_at is required"), frappe.ValidationError)
+ 	if skipped_by is not None and not isinstance(skipped_by, str):
+ 		frappe.throw(_("skipped_by must be text"), frappe.ValidationError)
+ 	if reason is not None and not isinstance(reason, str):
+ 		frappe.throw(_("reason must be text"), frappe.ValidationError)
+-	reason = plain_text(reason or "")
+-	if label_status == "Skipped" and not reason:
++	if label_status == "Skipped" and not (reason or "").strip():
+ 		frappe.throw(_("A skipped label needs a reason"), frappe.ValidationError)
++	# A reason typed as nothing but markup strips to nothing: keep the carton and the outcome.
++	reason = plain_text(reason or "") or (NO_TEXT_REASON if (reason or "").strip() else "")
+ 	skipped = label_status == "Skipped"
+ 	return {
+ 		"label_status": label_status,
+ 		"label_printed_at": to_system_datetime(label_printed_at, "label_printed_at"),
+ 		"label_skipped_by": (skipped_by or None) if skipped else None,
+ 		"label_skip_reason": reason if skipped else None,
+ 	}
+ 
+ 
+ def label_values(label: dict) -> tuple[dict, list[str]]:
+diff --git a/ob_packstation/desktop_icon/pack_station.json b/ob_packstation/desktop_icon/pack_station.json
+new file mode 100644
+index 0000000..169c34f
+--- /dev/null
++++ b/ob_packstation/desktop_icon/pack_station.json
+@@ -0,0 +1,30 @@
++{
++ "app": "ob_packstation",
++ "creation": "2026-12-09 23:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Desktop Icon",
++ "hidden": 0,
++ "icon": "package",
++ "icon_type": "Link",
++ "idx": 50,
++ "label": "Pack Station",
++ "link_to": "Pack Station",
++ "link_type": "Workspace Sidebar",
++ "modified": "2026-12-09 23:00:00.000000",
++ "modified_by": "Administrator",
++ "name": "Pack Station",
++ "owner": "Administrator",
++ "restrict_removal": 0,
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ],
++ "standard": 1
++}
+diff --git a/ob_packstation/dock/ob_packstation/ob_packstation.json b/ob_packstation/dock/ob_packstation/ob_packstation.json
+new file mode 100644
+index 0000000..3ce5aa1
+--- /dev/null
++++ b/ob_packstation/dock/ob_packstation/ob_packstation.json
+@@ -0,0 +1,24 @@
++{
++ "app": "ob_packstation",
++ "creation": "2026-12-09 23:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Dock",
++ "idx": 0,
++ "items": [
++  {
++   "added": 0,
++   "hidden": 0,
++   "icon": "package",
++   "link_to": "Packing",
++   "link_type": "Workspace",
++   "title": "Pack Station"
++  }
++ ],
++ "modified": "2026-12-09 23:00:00.000000",
++ "modified_by": "Administrator",
++ "mount_on": "erpnext",
++ "name": "ob_packstation",
++ "owner": "Administrator",
++ "standard": 1,
++ "user": ""
++}
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.js b/ob_packstation/pack_station/doctype/carton/carton.js
+new file mode 100644
+index 0000000..cc2c890
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/carton/carton.js
+@@ -0,0 +1,92 @@
++// Carton form: stock posting status, the links it produced, and Repost for managers.
++// Every value shown in HTML is escaped: carton text can come from a station.
++(() => {
++	const MANAGER_ROLES = ["Pack Station Manager", "System Manager"];
++	const REPOSTABLE = ["Failed", "Held", "Cancelled"];
++	const STOCK_COLOURS = {
++		"Not Applicable": "gray",
++		Pending: "blue",
++		Draft: "orange",
++		Posted: "green",
++		Failed: "red",
++		Held: "orange",
++		Cancelled: "gray",
++	};
++	const esc = (value) => frappe.utils.escape_html(value == null ? "" : String(value));
++
++	// One headline (the form shows one): posting on or off with mode and basis, then the links.
++	function stock_headline(frm) {
++		const onload = frm.doc.__onload || {};
++		const posting = onload.posting;
++		const lines = [];
++		if (posting) {
++			lines.push(
++				posting.enabled
++					? __("Stock posting is on: {0}, {1} basis.", [
++							esc(__(posting.mode)),
++							esc(__(posting.basis)),
++					  ])
++					: __("Stock posting is off in Pack Station Settings.")
++			);
++		}
++		const links = [];
++		const add = (doctype, name, label) => {
++			if (!name || !frappe.model.can_read(doctype)) return;
++			const url = frappe.utils.get_form_link(doctype, name);
++			links.push(`${esc(label)}: <a href="${esc(url)}">${esc(name)}</a>`);
++		};
++		add("Stock Entry", frm.doc.stock_entry, __("Stock Entry"));
++		add("Work Order", frm.doc.work_order, __("Work Order"));
++		add("Serial No", onload.serial_no, __("Serial No"));
++		add("Stock Entry", frm.doc.cancelled_stock_entry, __("Cancelled Stock Entry"));
++		if (links.length) lines.push(links.join(" &middot; "));
++		if (frm.doc.stock_error && ["Failed", "Held", "Cancelled"].includes(frm.doc.stock_status)) {
++			lines.push(esc(frm.doc.stock_error));
++		}
++		if (!lines.length) return;
++		const colour = posting && posting.enabled ? STOCK_COLOURS[frm.doc.stock_status] || "blue" : "gray";
++		frm.dashboard.set_headline_alert(lines.join("<br>"), colour);
++	}
++
++	function repost_button(frm) {
++		const status = frm.doc.stock_status;
++		if (!REPOSTABLE.includes(status) || frm.doc.stock_entry) return;
++		if (!frappe.user.has_role(MANAGER_ROLES)) return;
++		frm.add_custom_button(__("Repost"), () =>
++			frappe.confirm(
++				__("Post carton {0} to stock again now?", [esc(frm.doc.name)]),
++				() =>
++					frappe.call({
++						method: "ob_packstation.stock_posting.repost_carton",
++						type: "POST",
++						args: { code: frm.doc.name },
++						freeze: true,
++						callback: (r) => {
++							const result = r.message || "";
++							frappe.show_alert({
++								message: __("Carton {0} is now {1}", [esc(frm.doc.name), esc(__(result))]),
++								indicator: STOCK_COLOURS[result] || "blue",
++							});
++							frm.reload_doc();
++						},
++					})
++			)
++		);
++	}
++
++	frappe.ui.form.on("Carton", {
++		refresh(frm) {
++			if (frm.is_new()) return;
++			if (frm.doc.status === "Voided") {
++				frm.page.set_indicator(__("Voided"), "gray");
++			} else if (frm.doc.stock_status) {
++				frm.page.set_indicator(
++					__(frm.doc.stock_status),
++					STOCK_COLOURS[frm.doc.stock_status] || "gray"
++				);
++			}
++			stock_headline(frm);
++			repost_button(frm);
++		},
++	});
++})();
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.json b/ob_packstation/pack_station/doctype/carton/carton.json
+index 626e029..01a12df 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.json
++++ b/ob_packstation/pack_station/doctype/carton/carton.json
+@@ -1,16 +1,16 @@
+ {
+  "doctype": "DocType",
+  "name": "Carton",
+  "module": "Pack Station",
+  "creation": "2026-12-08 00:00:00.000000",
+- "modified": "2026-12-09 22:00:00.000000",
++ "modified": "2026-12-09 23:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "field_order": [
+   "carton_code",
+   "station",
+   "item",
+   "status",
+   "operator",
+@@ -174,20 +174,21 @@
+    "fieldtype": "Section Break",
+    "label": "Label"
+   },
+   {
+    "fieldname": "label_status",
+    "fieldtype": "Select",
+    "label": "Label Status",
+    "options": "Pending\nPrinted\nSkipped",
+    "default": "Pending",
+    "read_only": 1,
++   "in_list_view": 1,
+    "in_standard_filter": 1,
+    "description": "Pending until the station reports the label printed, or skipped by a supervisor (label done by hand)"
+   },
+   {
+    "fieldname": "label_printed_at",
+    "fieldtype": "Datetime",
+    "label": "Label Printed At",
+    "read_only": 1,
+    "description": "When the label printed; for a skipped label, when the supervisor recorded it"
+   },
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.py b/ob_packstation/pack_station/doctype/carton/carton.py
+index ad076e4..c1a99f0 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.py
++++ b/ob_packstation/pack_station/doctype/carton/carton.py
+@@ -36,20 +36,27 @@ STOCK_FIELDS = [
+ ]
+ # The only fields the posting job may change. A manager may pin the last three before posting.
+ STOCK_POSTING_FIELDS = [*STOCK_FIELDS, "work_order", "warehouse", "company"]
+ # Stock statuses with a Stock Entry behind them: the carton's stock context is fixed.
+ POSTED_STATUSES = ("Draft", "Posted")
+ 
+ 
+ class Carton(Document):
+ 	"""A closed carton of weighed packs; the proof record cannot be edited after creation."""
+ 
++	def onload(self):
++		"""The form's posting banner (on or off, mode, basis) and the carton's Serial No, if any."""
++		from ob_packstation.stock_posting import posting_summary
++
++		self.set_onload("posting", posting_summary(self))
++		self.set_onload("serial_no", frappe.db.exists("Serial No", self.name) or None)
++
+ 	def before_insert(self):
+ 		"""A new carton has no stock posting yet, whatever the caller sent."""
+ 		self.stock_status = "Not Applicable"
+ 		for field in STOCK_FIELDS[1:]:
+ 			self.set(field, 0 if field == "stock_attempts" else None)
+ 
+ 	def validate(self):
+ 		self.validate_quantity()
+ 		self.validate_totals()
+ 		self.validate_sequences()
+diff --git a/ob_packstation/pack_station/doctype/carton/carton_list.js b/ob_packstation/pack_station/doctype/carton/carton_list.js
+new file mode 100644
+index 0000000..8e25b86
+--- /dev/null
++++ b/ob_packstation/pack_station/doctype/carton/carton_list.js
+@@ -0,0 +1,38 @@
++// Carton list: the indicator is the stock status (Voided cartons show Voided), the label status
++// column gets its own colour, and managers get "Post existing cartons" in the menu.
++frappe.listview_settings["Carton"] = {
++	add_fields: ["status", "stock_status", "label_status"],
++	has_indicator_for_draft: true,
++
++	get_indicator(doc) {
++		if (doc.status === "Voided") return [__("Voided"), "gray", "status,=,Voided"];
++		const colours = {
++			"Not Applicable": "gray",
++			Pending: "blue",
++			Draft: "orange",
++			Posted: "green",
++			Failed: "red",
++			Held: "orange",
++			Cancelled: "gray",
++		};
++		const status = doc.stock_status || "Not Applicable";
++		return [__(status), colours[status] || "gray", `stock_status,=,${status}`];
++	},
++
++	formatters: {
++		label_status(value) {
++			if (!value) return "";
++			const colour = { Printed: "green", Skipped: "orange", Pending: "gray" }[value] || "gray";
++			return `<span class="indicator-pill ${colour}">${frappe.utils.escape_html(__(value))}</span>`;
++		},
++	},
++
++	onload(listview) {
++		if (!frappe.user.has_role(["Pack Station Manager", "System Manager"])) return;
++		// The action lives on Pack Station Settings (with the posting switch it depends on).
++		listview.page.add_menu_item(__("Post existing cartons"), () => {
++			frappe.flags.ob_packstation_post_existing = true;
++			frappe.set_route("Form", "Pack Station Settings");
++		});
++	},
++};
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js
+index 55b0261..069abef 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.js
+@@ -1,33 +1,130 @@
+-// The one-time switch serial numbers need: Stock Settings "Activate Serial / Batch No for Item".
+-// Shown only to the roles the server allows (System Manager, Stock Manager), and only while it is off.
+-frappe.ui.form.on("Pack Station Settings", {
+-	refresh(frm) {
++// Pack Station Settings form: a status line (posting on or off, mode, basis), "Post existing
++// cartons" for managers, and the one-time switch serial numbers need: Stock Settings "Activate
++// Serial / Batch No for Item", shown only to the roles the server allows (System Manager, Stock
++// Manager) and only while it is off. Every value put into HTML is escaped.
++(() => {
++	const MANAGER_ROLES = ["Pack Station Manager", "System Manager"];
++	const esc = (value) => frappe.utils.escape_html(value == null ? "" : String(value));
++
++	function status_line(frm) {
++		const doc = frm.doc;
++		if (doc.enable_stock_posting) {
++			frm.dashboard.set_headline_alert(
++				__("Stock posting is on: {0}, {1} basis, entries {2}.", [
++					esc(__(doc.default_mode || "Receive Finished Goods")),
++					esc(__(doc.default_stock_basis || "Carton")),
++					doc.auto_submit ? __("submitted") : __("left as drafts"),
++				]),
++				"green"
++			);
++		} else {
++			frm.dashboard.set_headline_alert(
++				__("Stock posting is off: received cartons are not posted to stock."),
++				"gray"
++			);
++		}
++	}
++
++	function post_existing_cartons(frm) {
++		const dialog = new frappe.ui.Dialog({
++			title: __("Post existing cartons"),
++			fields: [
++				{
++					fieldtype: "HTML",
++					options: `<p class="text-muted">${esc(
++						__(
++							"Queues closed cartons that are not posted to stock yet (Not Applicable), oldest first, up to 500 at a time. Leave the dates empty for all of them."
++						)
++					)}</p>`,
++				},
++				{ fieldname: "from_date", fieldtype: "Date", label: __("From Date") },
++				{ fieldname: "to_date", fieldtype: "Date", label: __("To Date") },
++				{
++					fieldname: "station",
++					fieldtype: "Link",
++					options: "Pack Station",
++					label: __("Station"),
++				},
++			],
++			primary_action_label: __("Queue"),
++			primary_action(values) {
++				frappe.confirm(__("Queue these cartons for stock posting now?"), () =>
++					frappe.call({
++						method: "ob_packstation.stock_posting.post_existing_cartons",
++						type: "POST",
++						args: values,
++						freeze: true,
++						callback: (r) => {
++							const result = r.message || {};
++							dialog.hide();
++							let message = __("{0} cartons queued for stock posting.", [
++								cint(result.queued),
++							]);
++							if (result.more) {
++								message +=
++									" " + __("More cartons match: run it again for the next batch.");
++							}
++							frappe.msgprint({
++								title: __("Post existing cartons"),
++								indicator: "green",
++								message,
++							});
++						},
++					})
++				);
++			},
++		});
++		dialog.show();
++	}
++
++	function activate_serial_numbers(frm) {
+ 		const active = (frm.doc.__onload || {}).serial_batch_active;
+ 		if (active || !frappe.user.has_role(["System Manager", "Stock Manager"])) return;
+ 		frm.add_custom_button(
+ 			__("Activate serial numbers"),
+ 			() =>
+ 				frappe.confirm(
+ 					__(
+ 						"Switch on 'Activate Serial / Batch No for Item' in Stock Settings for the whole site? Carton serial numbers need it. ERPNext does not let it be switched off again once items have serial numbers."
+ 					),
+ 					() =>
+ 						frappe.call({
+ 							method: "ob_packstation.stock_posting.activate_serial_batch_setting",
+ 							type: "POST",
+ 							args: { confirm: 1 },
+ 							freeze: true,
+ 							callback: (r) => {
+ 								if (!r.message) return;
+ 								frappe.show_alert({
+-									message: r.message.message,
++									message: esc(r.message.message),
+ 									indicator: r.message.changed ? "green" : "blue",
+ 								});
+ 								frm.reload_doc();
+ 							},
+ 						})
+ 				),
+ 			__("Stock")
+ 		);
+-	},
+-});
++	}
++
++	frappe.ui.form.on("Pack Station Settings", {
++		refresh(frm) {
++			status_line(frm);
++			activate_serial_numbers(frm);
++			if (!frappe.user.has_role(MANAGER_ROLES)) return;
++			// Only with posting on and saved: the server refuses it otherwise.
++			if (frm.doc.enable_stock_posting && !frm.is_dirty()) {
++				frm.add_custom_button(__("Post existing cartons"), () => post_existing_cartons(frm));
++				if (frappe.flags.ob_packstation_post_existing) {
++					frappe.flags.ob_packstation_post_existing = false;
++					post_existing_cartons(frm);
++				}
++			} else if (frappe.flags.ob_packstation_post_existing) {
++				frappe.flags.ob_packstation_post_existing = false;
++				frappe.msgprint(
++					__("Turn on stock posting and save these settings before posting existing cartons.")
++				);
++			}
++		},
++	});
++})();
+diff --git a/ob_packstation/pack_station/print_format/__init__.py b/ob_packstation/pack_station/print_format/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/print_format/carton_label/__init__.py b/ob_packstation/pack_station/print_format/carton_label/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ob_packstation/pack_station/print_format/carton_label/carton_label.json b/ob_packstation/pack_station/print_format/carton_label/carton_label.json
+new file mode 100644
+index 0000000..e704cff
+--- /dev/null
++++ b/ob_packstation/pack_station/print_format/carton_label/carton_label.json
+@@ -0,0 +1,32 @@
++{
++ "absolute_value": 0,
++ "align_labels_right": 0,
++ "creation": "2026-12-09 23:00:00.000000",
++ "custom_format": 1,
++ "default_print_language": "en",
++ "disabled": 0,
++ "doc_type": "Carton",
++ "docstatus": 0,
++ "doctype": "Print Format",
++ "font_size": 14,
++ "html": "<style>\n.ob-carton-label { font-family: sans-serif; border: 2px solid #000; padding: 12px; width: 90mm; }\n.ob-carton-label .ob-carton-code { font-size: 26px; font-weight: 700; letter-spacing: 1px; margin-bottom: 8px; }\n.ob-carton-label table { width: 100%; border-collapse: collapse; font-size: 13px; }\n.ob-carton-label td { padding: 2px 0; vertical-align: top; }\n.ob-carton-label td.ob-label { color: #555; width: 38%; }\n</style>\n{%- set item_name = frappe.db.get_value(\"Item\", doc.item, \"item_name\") or \"\" -%}\n<div class=\"ob-carton-label\">\n<div class=\"ob-carton-code\">{{ doc.carton_code | e }}</div>\n<table>\n<tr><td class=\"ob-label\">{{ _(\"Item\") }}</td><td>{{ doc.item | e }}{% if item_name and item_name != doc.item %}<br>{{ item_name | e }}{% endif %}</td></tr>\n<tr><td class=\"ob-label\">{{ _(\"Pieces\") }}</td><td>{{ doc.qty | int }}{% if doc.is_partial %} ({{ _(\"partial\") }}){% endif %}</td></tr>\n<tr><td class=\"ob-label\">{{ _(\"Packs\") }}</td><td>{{ doc.pack_count | int }} x {{ doc.items_per_pack | int }}</td></tr>\n<tr><td class=\"ob-label\">{{ _(\"Weight\") }}</td><td>{{ \"%.2f\" | format((doc.total_weight_grams or 0) / 1000) }} kg</td></tr>\n<tr><td class=\"ob-label\">{{ _(\"Station\") }}</td><td>{{ doc.station | e }}</td></tr>\n<tr><td class=\"ob-label\">{{ _(\"Packed\") }}</td><td>{{ doc.get_formatted(\"closed_at\") | e }}</td></tr>\n{%- if doc.operator %}\n<tr><td class=\"ob-label\">{{ _(\"Operator\") }}</td><td>{{ doc.operator | e }}</td></tr>\n{%- endif %}\n</table>\n</div>\n",
++ "idx": 0,
++ "line_breaks": 0,
++ "margin_bottom": 5.0,
++ "margin_left": 5.0,
++ "margin_right": 5.0,
++ "margin_top": 5.0,
++ "modified": "2026-12-09 23:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Carton Label",
++ "owner": "Administrator",
++ "page_number": "Hide",
++ "print_format_builder": 0,
++ "print_format_builder_beta": 0,
++ "print_format_for": "DocType",
++ "print_format_type": "Jinja",
++ "raw_printing": 0,
++ "show_section_headings": 0,
++ "standard": "Yes"
++}
+diff --git a/ob_packstation/pack_station/sidebar/pack_station/pack_station.json b/ob_packstation/pack_station/sidebar/pack_station/pack_station.json
+new file mode 100644
+index 0000000..5deb2c3
+--- /dev/null
++++ b/ob_packstation/pack_station/sidebar/pack_station/pack_station.json
+@@ -0,0 +1,262 @@
++{
++ "app": "ob_packstation",
++ "creation": "2026-12-09 23:00:00.000000",
++ "docstatus": 0,
++ "doctype": "Sidebar",
++ "header_icon": "package",
++ "idx": 0,
++ "items": [
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "house",
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Home",
++   "link_to": "Packing",
++   "link_type": "Workspace",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "package",
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Cartons",
++   "link_to": "Carton",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "scale",
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Pack Stations",
++   "link_to": "Pack Station",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "users",
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Pack Operators",
++   "link_to": "Pack Operator",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "settings",
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Settings",
++   "link_to": "Pack Station Settings",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "sheet",
++   "indent": 1,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Reports",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Section Break"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Carton Register",
++   "link_to": "Carton Register",
++   "link_type": "Report",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Posting Exceptions",
++   "link_to": "Posting Exceptions",
++   "link_type": "Report",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Label Exceptions",
++   "link_to": "Label Exceptions",
++   "link_type": "Report",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Station Health",
++   "link_to": "Station Health",
++   "link_type": "Report",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 0,
++   "collapsible": 1,
++   "hidden": 0,
++   "icon": "factory",
++   "indent": 1,
++   "is_default_module": 0,
++   "keep_closed": 1,
++   "label": "ERPNext",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Section Break"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Work Order",
++   "link_to": "Work Order",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "BOM",
++   "link_to": "BOM",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Stock Entry",
++   "link_to": "Stock Entry",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Serial No",
++   "link_to": "Serial No",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  },
++  {
++   "added": 0,
++   "child": 1,
++   "collapsible": 1,
++   "hidden": 0,
++   "indent": 0,
++   "is_default_module": 0,
++   "keep_closed": 0,
++   "label": "Item",
++   "link_to": "Item",
++   "link_type": "DocType",
++   "open_in_new_tab": 0,
++   "show_arrow": 0,
++   "type": "Link"
++  }
++ ],
++ "modified": "2026-12-09 23:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Pack Station",
++ "owner": "Administrator",
++ "standard": 1,
++ "title": "Pack Station"
++}
+diff --git a/ob_packstation/pack_station/workspace/packing/packing.json b/ob_packstation/pack_station/workspace/packing/packing.json
+new file mode 100644
+index 0000000..e5ce7c7
+--- /dev/null
++++ b/ob_packstation/pack_station/workspace/packing/packing.json
+@@ -0,0 +1,316 @@
++{
++ "charts": [
++  {
++   "chart_name": "Cartons per Day",
++   "label": "Cartons per Day"
++  },
++  {
++   "chart_name": "Cartons per Station",
++   "label": "Cartons per Station"
++  },
++  {
++   "chart_name": "Pieces per Item",
++   "label": "Pieces per Item"
++  }
++ ],
++ "content": "[{\"id\":\"obpsnc000\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Cartons Today\",\"col\":3}},{\"id\":\"obpsnc001\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Pieces Today\",\"col\":3}},{\"id\":\"obpsnc002\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Cartons Waiting to Post\",\"col\":3}},{\"id\":\"obpsnc003\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Failed Postings\",\"col\":3}},{\"id\":\"obpsnc004\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Held No Work Order\",\"col\":3}},{\"id\":\"obpsnc005\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Stations Online\",\"col\":3}},{\"id\":\"obpsnc006\",\"type\":\"number_card\",\"data\":{\"number_card_name\":\"Labels Skipped 30 Days\",\"col\":3}},{\"id\":\"obpsspc000\",\"type\":\"spacer\",\"data\":{\"col\":12}},{\"id\":\"obpsch000\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Cartons per Day\",\"col\":12}},{\"id\":\"obpsch001\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Cartons per Station\",\"col\":6}},{\"id\":\"obpsch002\",\"type\":\"chart\",\"data\":{\"chart_name\":\"Pieces per Item\",\"col\":6}},{\"id\":\"obpshdr000\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Shortcuts</b></span>\",\"col\":12}},{\"id\":\"obpssc000\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Cartons\",\"col\":3}},{\"id\":\"obpssc001\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Stations\",\"col\":3}},{\"id\":\"obpssc002\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Operators\",\"col\":3}},{\"id\":\"obpssc003\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Pack Station Settings\",\"col\":3}},{\"id\":\"obpssc004\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Work Order\",\"col\":3}},{\"id\":\"obpssc005\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"BOM\",\"col\":3}},{\"id\":\"obpssc006\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Stock Entry\",\"col\":3}},{\"id\":\"obpssc007\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Serial No\",\"col\":3}},{\"id\":\"obpssc008\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Item\",\"col\":3}},{\"id\":\"obpshdr001\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Reports and Masters</b></span>\",\"col\":12}},{\"id\":\"obpscd000\",\"type\":\"card\",\"data\":{\"card_name\":\"Reports\",\"col\":4}},{\"id\":\"obpscd001\",\"type\":\"card\",\"data\":{\"card_name\":\"Pack Station\",\"col\":4}},{\"id\":\"obpscd002\",\"type\":\"card\",\"data\":{\"card_name\":\"ERPNext\",\"col\":4}}]",
++ "creation": "2026-12-09 23:00:00.000000",
++ "custom_blocks": [],
++ "docstatus": 0,
++ "doctype": "Workspace",
++ "for_user": "",
++ "hide_custom": 0,
++ "icon": "package",
++ "idx": 0,
++ "indicator_color": "",
++ "is_hidden": 0,
++ "label": "Packing",
++ "links": [
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Reports",
++   "link_count": 4,
++   "onboard": 0,
++   "type": "Card Break"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 1,
++   "label": "Carton Register",
++   "link_count": 0,
++   "link_to": "Carton Register",
++   "link_type": "Report",
++   "onboard": 0,
++   "report_ref_doctype": "Carton",
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 1,
++   "label": "Posting Exceptions",
++   "link_count": 0,
++   "link_to": "Posting Exceptions",
++   "link_type": "Report",
++   "onboard": 0,
++   "report_ref_doctype": "Carton",
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 1,
++   "label": "Label Exceptions",
++   "link_count": 0,
++   "link_to": "Label Exceptions",
++   "link_type": "Report",
++   "onboard": 0,
++   "report_ref_doctype": "Carton",
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 1,
++   "label": "Station Health",
++   "link_count": 0,
++   "link_to": "Station Health",
++   "link_type": "Report",
++   "onboard": 0,
++   "report_ref_doctype": "Carton",
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Pack Station",
++   "link_count": 4,
++   "onboard": 0,
++   "type": "Card Break"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Carton",
++   "link_count": 0,
++   "link_to": "Carton",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Pack Station",
++   "link_count": 0,
++   "link_to": "Pack Station",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Pack Operator",
++   "link_count": 0,
++   "link_to": "Pack Operator",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Pack Station Settings",
++   "link_count": 0,
++   "link_to": "Pack Station Settings",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "ERPNext",
++   "link_count": 5,
++   "onboard": 0,
++   "type": "Card Break"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Work Order",
++   "link_count": 0,
++   "link_to": "Work Order",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "BOM",
++   "link_count": 0,
++   "link_to": "BOM",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Stock Entry",
++   "link_count": 0,
++   "link_to": "Stock Entry",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Serial No",
++   "link_count": 0,
++   "link_to": "Serial No",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  },
++  {
++   "hidden": 0,
++   "is_query_report": 0,
++   "label": "Item",
++   "link_count": 0,
++   "link_to": "Item",
++   "link_type": "DocType",
++   "onboard": 0,
++   "type": "Link"
++  }
++ ],
++ "modified": "2026-12-09 23:00:00.000000",
++ "modified_by": "Administrator",
++ "module": "Pack Station",
++ "name": "Packing",
++ "number_cards": [
++  {
++   "label": "Cartons Today",
++   "number_card_name": "Cartons Today"
++  },
++  {
++   "label": "Pieces Today",
++   "number_card_name": "Pieces Today"
++  },
++  {
++   "label": "Cartons Waiting to Post",
++   "number_card_name": "Cartons Waiting to Post"
++  },
++  {
++   "label": "Failed Postings",
++   "number_card_name": "Failed Postings"
++  },
++  {
++   "label": "Held No Work Order",
++   "number_card_name": "Held No Work Order"
++  },
++  {
++   "label": "Stations Online",
++   "number_card_name": "Stations Online"
++  },
++  {
++   "label": "Labels Skipped 30 Days",
++   "number_card_name": "Labels Skipped 30 Days"
++  }
++ ],
++ "owner": "Administrator",
++ "parent_page": "",
++ "public": 1,
++ "quick_lists": [],
++ "restrict_to_domain": "",
++ "roles": [
++  {
++   "role": "Pack Station Manager"
++  },
++  {
++   "role": "Pack Station User"
++  },
++  {
++   "role": "System Manager"
++  }
++ ],
++ "sequence_id": 50.0,
++ "shortcuts": [
++  {
++   "color": "Blue",
++   "doc_view": "List",
++   "label": "Cartons",
++   "link_to": "Carton",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Pack Stations",
++   "link_to": "Pack Station",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Pack Operators",
++   "link_to": "Pack Operator",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "",
++   "label": "Pack Station Settings",
++   "link_to": "Pack Station Settings",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Work Order",
++   "link_to": "Work Order",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "BOM",
++   "link_to": "BOM",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Stock Entry",
++   "link_to": "Stock Entry",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Serial No",
++   "link_to": "Serial No",
++   "stats_filter": "[]",
++   "type": "DocType"
++  },
++  {
++   "color": "Grey",
++   "doc_view": "List",
++   "label": "Item",
++   "link_to": "Item",
++   "stats_filter": "[]",
++   "type": "DocType"
++  }
++ ],
++ "standard": 1,
++ "title": "Packing",
++ "type": "Workspace"
++}
+diff --git a/ob_packstation/stock_posting.py b/ob_packstation/stock_posting.py
+index ce068b5..3c618cc 100644
+--- a/ob_packstation/stock_posting.py
++++ b/ob_packstation/stock_posting.py
+@@ -1245,10 +1245,70 @@ def activate_serial_batch_setting(confirm: int = 0) -> dict:
+ 		"Info",
+ 		_("'{0}' switched on in Stock Settings by {1} on {2}").format(
+ 			SERIAL_SETTING_LABEL, frappe.session.user, now_datetime()
+ 		),
+ 	)
+ 	return {"changed": True, "message": _("'{0}' is now on").format(SERIAL_SETTING_LABEL)}
+ 
+ 
+ def serial_batch_active() -> int:
+ 	return cint(frappe.db.get_single_value("Stock Settings", SERIAL_SETTING, cache=False))
++
++
++# Cartons queued by one "Post existing cartons" call; the manager runs it again for the rest.
++POST_EXISTING_LIMIT = 500
++MANAGER_ROLES = ("Pack Station Manager", "System Manager")
++
++
++@frappe.whitelist(methods=["POST"])
++def post_existing_cartons(from_date=None, to_date=None, station=None) -> dict:
++	"""Queue the posting of Closed cartons that were received while posting was off (Not
++	Applicable), oldest first, at most POST_EXISTING_LIMIT per call (Pack Station Manager).
++
++	Optional whole-day range on closed_at (site timezone; From alone runs to today, To alone is
++	that day; at most a year) and station. Uses the same path as a
++	newly received carton (enqueue_posting): the carton turns Pending and its job starts after the
++	request commits; the sweeper picks up any job that could not be queued.
++	{"queued": n, "more": True when more cartons match}."""
++	from ob_packstation.reports import day_range
++
++	frappe.only_for(MANAGER_ROLES)
++	if not posting_enabled():
++		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
++	filters = [
++		["status", "=", "Closed"],
++		["stock_status", "=", NOT_APPLICABLE],
++		["stock_entry", "is", "not set"],
++	]
++	if station:
++		if not frappe.db.exists("Pack Station", station):
++			frappe.throw(
++				_("Pack Station {0} not found").format(frappe.bold(frappe.utils.escape_html(station)))
++			)
++		filters.append(["station", "=", station])
++	if from_date or to_date:
++		start, end = day_range(frappe._dict(from_date=from_date, to_date=to_date), default_days=1)
++		filters += [["closed_at", ">=", start], ["closed_at", "<", end]]
++	codes = frappe.get_all(
++		"Carton", filters=filters, pluck="name", order_by="closed_at asc", limit=POST_EXISTING_LIMIT + 1
++	)
++	queued = 0
++	for code in codes[:POST_EXISTING_LIMIT]:
++		enqueue_posting(code)
++		queued += frappe.db.get_value("Carton", code, "stock_status") == PENDING
++	return {"queued": queued, "more": len(codes) > POST_EXISTING_LIMIT}
++
++
++def posting_summary(carton=None) -> dict:
++	"""What the desk shows about posting: on or off, and the mode and basis that apply (the site
++	defaults, or a carton's station overrides for its item)."""
++	settings = get_settings()
++	row = None
++	if carton and carton.station:
++		station = get_station(carton.station)
++		row = station_row(carton, station) if station else None
++	return {
++		"enabled": cint(settings.enable_stock_posting),
++		"mode": effective_mode(row, settings),
++		"basis": effective_basis(row, settings),
++		"auto_submit": cint(settings.auto_submit),
++	}
+diff --git a/ob_packstation/tests/test_api.py b/ob_packstation/tests/test_api.py
+index ea06d94..b2d5cda 100644
+--- a/ob_packstation/tests/test_api.py
++++ b/ob_packstation/tests/test_api.py
+@@ -847,14 +847,34 @@ class TestStationApi(IntegrationTestCase):
+ 	def test_a_skip_reason_sent_with_the_carton_loses_markup(self):
+ 		payload = self.payload()
+ 		payload.update(
+ 			label_status="Skipped",
+ 			label_printed_at="2026-12-08T10:30:00Z",
+ 			label_skip_reason=f"{self.XSS}Printer offline",
+ 		)
+ 		receive_carton(payload)
+ 		self.assertEqual(self.label_row().label_skip_reason, "Printer offline")
+ 
+-	def test_a_skip_reason_that_is_only_markup_is_refused(self):
++	def test_a_skip_reason_that_is_only_markup_is_stored_as_a_placeholder(self):
++		# The operator gave a reason, it just held no text: keep the outcome, never refuse it.
+ 		receive_carton(self.payload())
+-		with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
+-			update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
++		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
++		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
++		# the same outcome sent again is the same label, not a conflict
++		update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, self.XSS)
++		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
++
++	def test_a_carton_whose_skip_reason_is_only_markup_is_accepted(self):
++		payload = self.payload()
++		payload.update(
++			label_status="Skipped", label_printed_at="2026-12-08T10:30:00Z", label_skip_reason="<>"
++		)
++		receive_carton(payload)
++		self.assertTrue(frappe.db.exists("Carton", "API1-0001"))
++		self.assertEqual(self.label_row().label_skip_reason, "(no text)")
++
++	def test_a_blank_skip_reason_is_still_refused(self):
++		receive_carton(self.payload())
++		for blank in ("", "   ", None):
++			with self.subTest(reason=blank):
++				with self.assertRaisesRegex(frappe.ValidationError, "A skipped label needs a reason"):
++					update_label("API1-0001", "Skipped", "2026-12-08T10:30:00Z", None, blank)
+diff --git a/ob_packstation/tests/test_workspace.py b/ob_packstation/tests/test_workspace.py
+new file mode 100644
+index 0000000..c20389f
+--- /dev/null
++++ b/ob_packstation/tests/test_workspace.py
+@@ -0,0 +1,423 @@
++"""The Pack Station desk: workspace, sidebar, dock, desktop icon, print format and desk actions."""
++
++import json
++import os
++from unittest.mock import patch
++
++import frappe
++from frappe.desk.desktop import Workspace
++from frappe.modules.import_file import import_file_by_path
++from frappe.tests import IntegrationTestCase
++from frappe.utils import add_days, get_datetime, getdate, now_datetime
++
++import ob_packstation
++from ob_packstation import stock_posting
++from ob_packstation.stock_posting import post_existing_cartons, posting_summary
++from ob_packstation.tests.site_settings import use_default_settings
++
++APP_PATH = os.path.dirname(ob_packstation.__file__)
++MODULE_PATH = os.path.join(APP_PATH, "pack_station")
++# The workspace cannot be called "Pack Station": its URL would be /desk/pack-station, the Pack
++# Station list, and a workspace slug wins over a doctype slug in the desk router.
++WORKSPACE = "Packing"
++SIDEBAR = "Pack Station"
++ICON = "Pack Station"
++FILES = {
++	"Workspace": os.path.join(MODULE_PATH, "workspace", "packing", "packing.json"),
++	"Sidebar": os.path.join(MODULE_PATH, "sidebar", "pack_station", "pack_station.json"),
++	"Dock": os.path.join(APP_PATH, "dock", "ob_packstation", "ob_packstation.json"),
++	"Desktop Icon": os.path.join(APP_PATH, "desktop_icon", "pack_station.json"),
++	"Print Format": os.path.join(MODULE_PATH, "print_format", "carton_label", "carton_label.json"),
++}
++ROLES = {"Pack Station Manager", "Pack Station User", "System Manager"}
++CARDS = {
++	"Cartons Today",
++	"Pieces Today",
++	"Cartons Waiting to Post",
++	"Failed Postings",
++	"Held No Work Order",
++	"Stations Online",
++	"Labels Skipped 30 Days",
++}
++CHARTS = {"Cartons per Day", "Cartons per Station", "Pieces per Item"}
++REPORTS = {"Carton Register", "Station Health", "Posting Exceptions", "Label Exceptions"}
++SHORTCUTS = {
++	"Pack Station Settings",
++	"Pack Station",
++	"Carton",
++	"Pack Operator",
++	"Work Order",
++	"BOM",
++	"Stock Entry",
++	"Serial No",
++	"Item",
++}
++
++
++def load(doctype):
++	with open(FILES[doctype]) as f:
++		return json.load(f)
++
++
++class TestShippedDeskFiles(IntegrationTestCase):
++	"""The JSON files the app ships, and what migrate made of them."""
++
++	def setUp(self):
++		self.addCleanup(frappe.set_user, "Administrator")
++		self.addCleanup(frappe.db.rollback)
++		frappe.set_user("Administrator")
++
++	def test_every_file_is_valid_json_of_its_doctype(self):
++		for doctype in FILES:
++			with self.subTest(doctype=doctype):
++				doc = load(doctype)
++				self.assertEqual(doc["doctype"], doctype)
++				self.assertTrue(doc["name"])
++				self.assertTrue(doc["modified"])
++
++	def test_no_legacy_workspace_sidebar_fixture_is_shipped(self):
++		# Frappe no longer imports <app>/workspace_sidebar/ and nags apps that still ship one.
++		self.assertFalse(os.path.exists(os.path.join(APP_PATH, "workspace_sidebar")))
++
++	def test_migrate_installed_the_workspace(self):
++		workspace = frappe.get_doc("Workspace", WORKSPACE)
++		self.assertEqual(workspace.module, "Pack Station")
++		self.assertTrue(workspace.public)
++		self.assertTrue(workspace.standard)
++		self.assertEqual({row.role for row in workspace.roles}, ROLES)
++		self.assertEqual({row.number_card_name for row in workspace.number_cards}, CARDS)
++		self.assertEqual({row.chart_name for row in workspace.charts}, CHARTS)
++		self.assertEqual({row.link_to for row in workspace.shortcuts}, SHORTCUTS)
++		reports = {row.link_to for row in workspace.links if row.type == "Link" and row.link_type == "Report"}
++		self.assertEqual(reports, REPORTS)
++
++	def test_the_workspace_name_does_not_take_a_doctype_url(self):
++		slugs = {frappe.scrub(name).replace("_", "-") for name in frappe.get_all("DocType", pluck="name")}
++		self.assertNotIn(WORKSPACE.lower().replace(" ", "-"), slugs)
++
++	def test_every_workspace_reference_exists(self):
++		workspace = frappe.get_doc("Workspace", WORKSPACE)
++		for row in workspace.number_cards:
++			self.assertTrue(frappe.db.exists("Number Card", row.number_card_name), row.number_card_name)
++		for row in workspace.charts:
++			self.assertTrue(frappe.db.exists("Dashboard Chart", row.chart_name), row.chart_name)
++		for row in workspace.shortcuts:
++			self.assertTrue(frappe.db.exists(row.type, row.link_to), row.link_to)
++		for row in workspace.links:
++			if row.type == "Link":
++				self.assertTrue(frappe.db.exists(row.link_type, row.link_to), row.link_to)
++
++	def test_the_layout_places_every_block_and_names_only_shipped_ones(self):
++		workspace = frappe.get_doc("Workspace", WORKSPACE)
++		blocks = json.loads(workspace.content)
++		named = {
++			"number_card": ("number_card_name", {r.number_card_name for r in workspace.number_cards}),
++			"chart": ("chart_name", {r.chart_name for r in workspace.charts}),
++			"shortcut": ("shortcut_name", {r.label for r in workspace.shortcuts}),
++			"card": ("card_name", {r.label for r in workspace.links if r.type == "Card Break"}),
++		}
++		ids = [block["id"] for block in blocks]
++		self.assertEqual(len(ids), len(set(ids)))
++		for kind, (key, names) in named.items():
++			placed = [block["data"][key] for block in blocks if block["type"] == kind]
++			with self.subTest(kind=kind):
++				self.assertEqual(set(placed), names)
++				self.assertEqual(len(placed), len(names))
++		# the number cards come first, as one row
++		kinds = [block["type"] for block in blocks if block["type"] not in ("header", "spacer")]
++		self.assertEqual(kinds[: len(CARDS)], ["number_card"] * len(CARDS))
++
++	def test_card_break_link_counts_match(self):
++		links = frappe.get_doc("Workspace", WORKSPACE).links
++		for index, row in enumerate(links):
++			if row.type != "Card Break":
++				continue
++			following = 0
++			for other in links[index + 1 :]:
++				if other.type == "Card Break":
++					break
++				following += 1
++			self.assertEqual(row.link_count, following, row.label)
++
++	def test_migrate_installed_the_sidebar(self):
++		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
++		self.assertEqual(sidebar.module, "Pack Station")
++		self.assertEqual(sidebar.app, "ob_packstation")
++		self.assertTrue(sidebar.standard)
++		links = [row for row in sidebar.items if row.type == "Link"]
++		self.assertEqual((links[0].link_type, links[0].link_to), ("Workspace", WORKSPACE))
++		targets = {(row.link_type, row.link_to) for row in links}
++		for doctype in ("Carton", "Pack Station", "Pack Operator", "Pack Station Settings"):
++			self.assertIn(("DocType", doctype), targets)
++		for report in REPORTS:
++			self.assertIn(("Report", report), targets)
++		for link_type, link_to in targets:
++			self.assertTrue(frappe.db.exists(link_type, link_to), link_to)
++
++	def test_migrate_installed_the_dock_on_the_erpnext_rail(self):
++		dock = frappe.get_doc("Dock", "ob_packstation")
++		self.assertTrue(dock.standard)
++		self.assertEqual(dock.mount_on, "erpnext")
++		self.assertEqual(
++			[(row.link_type, row.link_to, row.title) for row in dock.items],
++			[("Workspace", WORKSPACE, "Pack Station")],
++		)
++
++	def test_desktop_icon_file(self):
++		# Imported by Frappe only on a site whose desktop page is the icon grid: import it here.
++		icon = load("Desktop Icon")
++		self.assertEqual(icon["label"], ICON)
++		self.assertEqual(icon["icon"], "package")
++		self.assertEqual(
++			(icon["icon_type"], icon["link_type"], icon["link_to"]), ("Link", "Workspace Sidebar", SIDEBAR)
++		)
++		self.assertEqual({row["role"] for row in icon["roles"]}, ROLES)
++		import_file_by_path(FILES["Desktop Icon"], force=True)
++		stored = frappe.get_doc("Desktop Icon", ICON)
++		self.assertEqual(stored.app, "ob_packstation")
++		self.assertEqual({row.role for row in stored.roles}, ROLES)
++
++	def test_importing_again_creates_no_duplicates(self):
++		for _round in range(2):
++			for path in FILES.values():
++				import_file_by_path(path, force=True)
++		self.assertEqual(frappe.db.count("Workspace", {"name": WORKSPACE}), 1)
++		self.assertEqual(frappe.db.count("Sidebar", {"module": "Pack Station"}), 1)
++		self.assertEqual(frappe.db.count("Dock", {"app": "ob_packstation", "standard": 1}), 1)
++		self.assertEqual(frappe.db.count("Desktop Icon", {"label": ICON}), 1)
++		self.assertEqual(frappe.db.count("Print Format", {"doc_type": "Carton"}), 1)
++		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Workspace", "parent": WORKSPACE}), 3)
++		self.assertEqual(frappe.db.count("Has Role", {"parenttype": "Desktop Icon", "parent": ICON}), 3)
++		self.assertEqual(
++			frappe.db.count("Workspace Number Card", {"parenttype": "Workspace", "parent": WORKSPACE}), 7
++		)
++
++
++class TestRoleGates(IntegrationTestCase):
++	def setUp(self):
++		self.addCleanup(frappe.set_user, "Administrator")
++		self.addCleanup(frappe.db.rollback)
++		frappe.set_user("Administrator")
++
++	def make_user(self, email, *roles):
++		user = frappe.get_doc(
++			{"doctype": "User", "email": email, "first_name": "Desk", "send_welcome_email": 0}
++		)
++		user.insert()
++		if roles:
++			user.add_roles(*roles)
++		return email
++
++	def visible(self, user):
++		frappe.set_user(user)
++		try:
++			return bool(Workspace({"name": WORKSPACE, "title": WORKSPACE, "public": 1}).is_permitted())
++		finally:
++			frappe.set_user("Administrator")
++
++	def test_the_workspace_is_for_pack_station_roles_only(self):
++		self.assertTrue(self.visible(self.make_user("ws-manager@example.com", "Pack Station Manager")))
++		self.assertTrue(self.visible(self.make_user("ws-user@example.com", "Pack Station User")))
++		self.assertTrue(self.visible(self.make_user("ws-sysman@example.com", "System Manager")))
++		self.assertFalse(self.visible(self.make_user("ws-other@example.com", "Stock User")))
++
++	def test_a_pack_station_user_sees_the_cards_charts_and_reports(self):
++		frappe.set_user(self.make_user("ws-user2@example.com", "Pack Station User"))
++		page = Workspace({"name": WORKSPACE, "title": WORKSPACE, "public": 1})
++		page.build_workspace()
++		self.assertEqual({row.chart_name for row in page.charts["items"]}, CHARTS)
++		self.assertEqual({row.number_card_name for row in page.number_cards["items"]}, CARDS)
++		reports = {link.link_to for card in page.cards["items"] for link in card["links"]}
++		self.assertTrue(REPORTS <= reports)
++		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
++		# settings, stations and operators are manager-only doctypes: their shortcuts are hidden
++		self.assertIn("Carton", shortcuts)
++		self.assertNotIn("Pack Station Settings", shortcuts)
++
++	def test_a_manager_reaches_pack_station_settings(self):
++		frappe.set_user(self.make_user("ws-manager2@example.com", "Pack Station Manager"))
++		page = Workspace({"name": WORKSPACE, "title": WORKSPACE, "public": 1})
++		page.build_workspace()
++		shortcuts = {item["link_to"] for item in page.shortcuts["items"]}
++		self.assertTrue({"Pack Station Settings", "Pack Station", "Carton", "Pack Operator"} <= shortcuts)
++
++
++class TestPostExistingCartons(IntegrationTestCase):
++	def setUp(self):
++		self.addCleanup(frappe.set_user, "Administrator")
++		self.addCleanup(frappe.db.rollback)
++		use_default_settings(self)
++		frappe.set_user("Administrator")
++		self.item = frappe.get_all("Item", filters={"disabled": 0}, limit=1, pluck="name", order_by="name")[0]
++		self.station = self.make_station("PEC1")
++		self.other_station = self.make_station("PEC2")
++		self.sequence = 0
++		# Jobs would start after commit; the test never commits, but keep redis out of it anyway.
++		patcher = patch.object(stock_posting, "start_job", return_value=True)
++		patcher.start()
++		self.addCleanup(patcher.stop)
++
++	def make_station(self, code):
++		return (
++			frappe.get_doc(
++				{
++					"doctype": "Pack Station",
++					"station_code": code,
++					"item": self.item,
++					"target_weight_grams": 500,
++					"tolerance_grams": 10,
++					"packs_per_carton": 2,
++					"items_per_pack": 12,
++				}
++			)
++			.insert()
++			.name
++		)
++
++	def make_carton(self, closed_at=None, station=None, status="Closed", **stock):
++		self.sequence += 1
++		carton = frappe.get_doc(
++			{
++				"doctype": "Carton",
++				"carton_code": f"PEC-{self.sequence:04d}",
++				"station": station or self.station,
++				"item": self.item,
++				"status": status,
++				"target_weight_grams": 500,
++				"tolerance_grams": 10,
++				"packs_per_carton": 2,
++				"items_per_pack": 12,
++				"pack_count": 2,
++				"total_weight_grams": 1000,
++				"packs": [{"sequence": 1, "weight_grams": 500}, {"sequence": 2, "weight_grams": 500}],
++				"closed_at": closed_at or now_datetime(),
++			}
++		).insert()
++		if stock:
++			frappe.db.set_value("Carton", carton.name, stock, update_modified=False)
++		return carton.name
++
++	def enable(self, on=1):
++		frappe.db.set_single_value("Pack Station Settings", "enable_stock_posting", on)
++		frappe.clear_document_cache("Pack Station Settings", "Pack Station Settings")
++
++	def make_user(self, email, *roles):
++		user = frappe.get_doc(
++			{"doctype": "User", "email": email, "first_name": "Post", "send_welcome_email": 0}
++		)
++		user.insert()
++		user.add_roles(*roles)
++		return email
++
++	def status(self, code):
++		return frappe.db.get_value("Carton", code, "stock_status")
++
++	def test_is_a_post_only_whitelisted_method(self):
++		self.assertIn(post_existing_cartons, frappe.whitelisted)
++		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[post_existing_cartons], ["POST"])
++
++	def test_queues_only_not_applicable_closed_cartons(self):
++		self.enable()
++		waiting = self.make_carton()
++		voided = self.make_carton(status="Voided")
++		failed = self.make_carton(stock_status="Failed")
++		held = self.make_carton(stock_status="Held")
++		posted = self.make_carton(stock_status="Posted")
++		# scoped to the test station: the site may hold cartons of its own
++		with patch.object(stock_posting, "after_commit") as after_commit:
++			result = post_existing_cartons(station=self.station)
++		self.assertEqual(result["queued"], 1)
++		self.assertFalse(result["more"])
++		self.assertEqual(self.status(waiting), "Pending")
++		self.assertEqual(self.status(voided), "Not Applicable")
++		self.assertEqual(self.status(failed), "Failed")
++		self.assertEqual(self.status(held), "Held")
++		self.assertEqual(self.status(posted), "Posted")
++		# the job is queued after the request commits, through the same path as a received carton
++		after_commit.assert_called_once()
++		after_commit.call_args.args[0]()
++		stock_posting.start_job.assert_called_once_with(waiting)
++
++	def test_queues_only_the_date_range_and_station(self):
++		self.enable()
++		today = getdate()
++		old = self.make_carton(closed_at=get_datetime(add_days(today, -10)))
++		recent = self.make_carton(closed_at=get_datetime(add_days(today, -1)))
++		elsewhere = self.make_carton(closed_at=get_datetime(add_days(today, -1)), station=self.other_station)
++		result = post_existing_cartons(from_date=add_days(today, -2), to_date=today, station=self.station)
++		self.assertEqual(result["queued"], 1)
++		self.assertEqual(self.status(recent), "Pending")
++		self.assertEqual(self.status(old), "Not Applicable")
++		self.assertEqual(self.status(elsewhere), "Not Applicable")
++
++	def test_a_batch_is_bounded(self):
++		self.enable()
++		codes = [self.make_carton() for _ in range(3)]
++		with patch.object(stock_posting, "POST_EXISTING_LIMIT", 2):
++			first = post_existing_cartons(station=self.station)
++			self.assertEqual((first["queued"], first["more"]), (2, True))
++			second = post_existing_cartons(station=self.station)
++			self.assertEqual((second["queued"], second["more"]), (1, False))
++		self.assertEqual({self.status(code) for code in codes}, {"Pending"})
++
++	def test_refused_when_posting_is_off(self):
++		code = self.make_carton()
++		self.enable(0)
++		with self.assertRaisesRegex(frappe.ValidationError, "Stock posting is turned off"):
++			post_existing_cartons()
++		self.assertEqual(self.status(code), "Not Applicable")
++
++	def test_refused_for_a_pack_station_user(self):
++		self.enable()
++		code = self.make_carton()
++		frappe.set_user(self.make_user("pec-user@example.com", "Pack Station User"))
++		with self.assertRaises(frappe.PermissionError):
++			post_existing_cartons()
++		frappe.set_user("Administrator")
++		self.assertEqual(self.status(code), "Not Applicable")
++
++	def test_allowed_for_a_pack_station_manager(self):
++		self.enable()
++		code = self.make_carton()
++		frappe.set_user(self.make_user("pec-manager@example.com", "Pack Station Manager"))
++		self.assertEqual(post_existing_cartons(station=self.station)["queued"], 1)
++		frappe.set_user("Administrator")
++		self.assertEqual(self.status(code), "Pending")
++
++	def test_an_unknown_station_or_a_bad_range_is_refused(self):
++		self.enable()
++		with self.assertRaises(frappe.ValidationError):
++			post_existing_cartons(station="NO-SUCH-STATION")
++		with self.assertRaisesRegex(frappe.ValidationError, "From Date must be on or before To Date"):
++			post_existing_cartons(from_date="2026-12-09", to_date="2026-12-01")
++
++	def test_posting_summary(self):
++		summary = posting_summary()
++		self.assertEqual(
++			summary, {"enabled": 0, "mode": "Receive Finished Goods", "basis": "Carton", "auto_submit": 1}
++		)
++		self.enable()
++		self.assertEqual(posting_summary()["enabled"], 1)
++
++	def test_carton_form_gets_its_posting_summary_and_links(self):
++		code = self.make_carton()
++		carton = frappe.get_doc("Carton", code)
++		carton.run_method("onload")
++		onload = carton.get_onload()
++		self.assertEqual(onload["posting"]["mode"], "Receive Finished Goods")
++		self.assertEqual(onload["posting"]["basis"], "Carton")
++		self.assertIsNone(onload["serial_no"])
++
++	def test_the_label_print_format_renders_the_carton_code(self):
++		code = self.make_carton()
++		self.assertEqual(frappe.db.get_value("Print Format", "Carton Label", "doc_type"), "Carton")
++		html = frappe.get_print("Carton", code, print_format="Carton Label")
++		self.assertIn("ob-carton-label", html)
++		self.assertIn(f'<div class="ob-carton-code">{code}</div>', html)
++		self.assertIn(self.item, html)
++
++	def test_the_label_print_format_escapes_text(self):
++		code = self.make_carton()
++		frappe.db.set_value("Item", self.item, "item_name", "<b>bold</b>", update_modified=False)
++		html = frappe.get_print("Carton", code, print_format="Carton Label")
++		self.assertNotIn("<b>bold</b>", html)

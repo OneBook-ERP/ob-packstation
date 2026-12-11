@@ -1,0 +1,264 @@
+# Review package: b96f00d..HEAD
+
+## Commits
+ae85e78 fix: operator review fixes - 8-char badges, race-safe badge salt, POST-only list
+
+## Files changed
+ README.md                              |  6 ++---
+ ob_packstation/api.py                  | 28 +++++++++++++++-------
+ ob_packstation/credentials.py          | 22 +++++++++++++----
+ ob_packstation/tests/test_operators.py | 43 +++++++++++++++++++++++++++++++++-
+ 4 files changed, 83 insertions(+), 16 deletions(-)
+
+## Diff
+diff --git a/README.md b/README.md
+index 6d54afc..19f2922 100644
+--- a/README.md
++++ b/README.md
+@@ -11,30 +11,30 @@ cd $PATH_TO_YOUR_BENCH
+ bench get-app $URL_OF_THIS_REPO --branch main
+ bench install-app ob_packstation
+ ```
+ 
+ ### Station API user
+ 
+ Each pack station posts cartons as its own API user, linked on the Pack Station record (`api_user`, unique per station).
+ Create that user with no roles at all: the API only needs the session user to match an enabled Pack Station, and it writes with its own permission bypass, so it can read and change nothing else in ERPNext.
+ Never copy a System Manager token onto the station Raspberry Pis: 35 stations would then hold full admin access, and a lost SD card would hand out the whole site.
+ Revoke a lost station by disabling its Pack Station record or regenerating that user's API secret.
+-Set `erp_url` in the station config to an `https://` address everywhere except the closed LAN demo, because the token is sent on every request.
++Set `erp_url` in the station config to an `https://` address everywhere except the closed LAN demo, because the token is sent on every request and the operator list carries the PIN and badge hashes.
+ 
+ Cartons are the proof record: weights, counts, item and times are read-only, cannot be deleted by any role, and every desk change to a Pack Station or Carton is tracked in its version history.
+ 
+ ### Pack Operators
+ 
+ A Pack Operator (Operator or Supervisor) logs in at a station by tapping their name and entering a 4 to 6 digit PIN, or by scanning their ID badge.
+-Set the PIN and badge with **Set PIN** / **Set Badge** on the operator form (System Manager only, `set_pin` / `set_badge`, POST only); only salted PBKDF2-SHA256 hashes (200,000 iterations) are stored, never the PIN or the badge code, and the hashes are hidden fields no role can read in the desk.
++Set the PIN and badge with **Set PIN** / **Set Badge** on the operator form (System Manager only, `set_pin` / `set_badge`, POST only); only salted PBKDF2-SHA256 hashes (200,000 iterations) are stored, never the PIN or the badge code, and the hashes are hidden fields no role can read in the desk. A badge code is 8 to 64 printable characters and belongs to one operator. The badge salt is one per site, derived from the site's encryption key and then stored.
+ Untick **All Stations** to list the stations an operator may use. Operators cannot be deleted: untick **Enabled**; stations drop them at their next config pull.
+-Stations fetch their operators with `get_station_operators` (station API user only), cache them and check PINs offline. Each Carton records who packed it (`operator`, logged in when it opened) and who closed it (`closed_by`); both are read-only. An operator id the ERP does not know is left out of the link and noted for review, never refused.
++Stations fetch their operators with `get_station_operators` (station API user only, POST only), cache them and check PINs offline. Each Carton records who packed it (`operator`, logged in when it opened) and who closed it (`closed_by`); both are read-only. An operator id the ERP does not know is left out of the link and noted for review, never refused.
+ A short PIN can be brute-forced from its hash by anyone holding a station's database: treat a lost station like a lost key and change the PINs of its operators.
+ 
+ ### Contributing
+ 
+ This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:
+ 
+ ```bash
+ cd apps/ob_packstation
+ pre-commit install
+ ```
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index 0f2360f..49cf3e0 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -300,40 +300,52 @@ def set_pin(operator, pin) -> dict:
+ @frappe.whitelist(methods=["POST"])
+ def set_badge(operator, badge_code) -> dict:
+ 	"""Set (or with an empty code remove) an operator's badge; only its hash is stored and each
+ 	badge belongs to one operator. System Manager only."""
+ 	frappe.only_for("System Manager")
+ 	name = require_operator(operator)
+ 	digest = None
+ 	if badge_code != "":
+ 		digest = credentials.badge_hash(credentials.require_badge(badge_code))
+ 		if frappe.db.exists("Pack Operator", {"badge_hash": digest, "name": ["!=", name]}):
+-			frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
+-	frappe.db.set_value(
+-		"Pack Operator",
+-		name,
+-		{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
+-	)
++			refuse_taken_badge()
++	try:
++		frappe.db.set_value(
++			"Pack Operator",
++			name,
++			{"badge_hash": digest, "badge_set": int(digest is not None), "badge_changed_at": now_datetime()},
++		)
++	except Exception as error:
++		# A parallel request gave the same badge to another operator after the check above;
++		# the unique index refused it.
++		if not frappe.db.is_unique_key_violation(error):
++			raise
++		refuse_taken_badge()
+ 	frappe.get_doc("Pack Operator", name).add_comment("Info", _("Badge changed") if digest else _("Badge removed"))
+ 	return {"operator": name, "badge_set": digest is not None}
+ 
+ 
++def refuse_taken_badge():
++	frappe.throw(_("This badge already belongs to another operator"), frappe.ValidationError)
++
++
+ def require_operator(operator) -> str:
+ 	if not isinstance(operator, str) or not frappe.db.exists("Pack Operator", operator):
+ 		raise frappe.DoesNotExistError(_("Pack Operator {0} not found").format(operator))
+ 	return operator
+ 
+ 
+-@frappe.whitelist()
++@frappe.whitelist(methods=["POST"])
+ def get_station_operators() -> dict:
+ 	"""Enabled operators allowed at the calling station, with the hashes the station needs to
+-	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out."""
++	check a PIN or a badge offline. Operators with neither a PIN nor a badge are left out.
++	POST only, so no proxy keeps a copy of the hashes."""
+ 	station = get_calling_station()
+ 	allowed_here = set(
+ 		frappe.get_all(
+ 			"Pack Operator Station",
+ 			filters={"parenttype": "Pack Operator", "parentfield": "stations", "station": station.name},
+ 			pluck="parent",
+ 		)
+ 	)
+ 	rows = frappe.get_all(
+ 		"Pack Operator",
+diff --git a/ob_packstation/credentials.py b/ob_packstation/credentials.py
+index ea7ef5c..9e90781 100644
+--- a/ob_packstation/credentials.py
++++ b/ob_packstation/credentials.py
+@@ -1,29 +1,37 @@
+ """Salted slow hashes for operator PINs and badge codes.
+ 
+ A station checks a PIN or a badge offline against these hashes, so both sides must use the same
+ algorithm: PBKDF2-HMAC-SHA256 over the UTF-8 text, hex encoded. A PIN has its own random salt;
+ a badge hash uses one salt per site, so a scanned badge needs a single hash to be looked up and
+ badge codes can be kept unique.
++
++The badge salt is derived from the site's encryption key, so every request that needs it before
++it is stored computes the same value (two parallel first uses cannot store different salts). It
++is then stored, so a later change of the encryption key does not invalidate the badges; a salt
++already stored always wins.
+ """
+ 
+ import hashlib
++import hmac
+ import re
+ import secrets
+ 
+ import frappe
+ from frappe import _
++from frappe.utils.password import get_encryption_key
+ 
+ ITERATIONS = 200_000
+ SALT_BYTES = 16
+ PIN_PATTERN = re.compile(r"[0-9]{4,6}", re.ASCII)
+-BADGE_PATTERN = re.compile(r"[\x21-\x7e]{4,64}", re.ASCII)
++# At least 8 characters: a short (often printed, numeric) badge number is quick to guess.
++BADGE_PATTERN = re.compile(r"[\x21-\x7e]{8,64}", re.ASCII)
+ BADGE_SALT_KEY = "ob_packstation_badge_salt"
+ 
+ 
+ def pbkdf2(secret: str, salt_hex: str, iterations: int = ITERATIONS) -> str:
+ 	return hashlib.pbkdf2_hmac("sha256", secret.encode(), bytes.fromhex(salt_hex), iterations).hex()
+ 
+ 
+ def new_salt() -> str:
+ 	return secrets.token_hex(SALT_BYTES)
+ 
+@@ -31,25 +39,31 @@ def new_salt() -> str:
+ def require_pin(pin) -> str:
+ 	"""The PIN as text, or ValidationError unless it is 4 to 6 digits."""
+ 	if not isinstance(pin, str) or not PIN_PATTERN.fullmatch(pin):
+ 		frappe.throw(_("A PIN is 4 to 6 digits"), frappe.ValidationError)
+ 	return pin
+ 
+ 
+ def require_badge(code) -> str:
+ 	"""The badge code, or ValidationError unless it is 4 to 64 printable characters (no spaces)."""
+ 	if not isinstance(code, str) or not BADGE_PATTERN.fullmatch(code):
+-		frappe.throw(_("A badge code is 4 to 64 printable characters without spaces"), frappe.ValidationError)
++		frappe.throw(_("A badge code is 8 to 64 printable characters without spaces"), frappe.ValidationError)
+ 	return code
+ 
+ 
+ def badge_salt() -> str:
+-	"""The site's badge salt, made once; changing it would invalidate every badge."""
++	"""The site's badge salt; changing it would invalidate every badge."""
+ 	salt = frappe.db.get_global(BADGE_SALT_KEY)
+ 	if not salt:
+-		salt = new_salt()
++		salt = derived_badge_salt()
+ 		frappe.db.set_global(BADGE_SALT_KEY, salt)
+ 	return salt
+ 
+ 
++def derived_badge_salt() -> str:
++	"""The same 16 bytes for every request on this site (not the key itself: an HMAC of it)."""
++	digest = hmac.new(get_encryption_key().encode(), b"ob_packstation badge salt v1", hashlib.sha256)
++	return digest.hexdigest()[: SALT_BYTES * 2]
++
++
+ def badge_hash(code: str) -> str:
+ 	return pbkdf2(code, badge_salt())
+diff --git a/ob_packstation/tests/test_operators.py b/ob_packstation/tests/test_operators.py
+index 413f6f0..7e6ddf2 100644
+--- a/ob_packstation/tests/test_operators.py
++++ b/ob_packstation/tests/test_operators.py
+@@ -122,23 +122,64 @@ class TestPackOperators(IntegrationTestCase):
+ 		with self.assertRaises(frappe.ValidationError):
+ 			set_badge(second, TEST_BADGE)
+ 		set_badge(first, "")
+ 		self.assertFalse(self.stored(first).badge_hash)
+ 		self.assertFalse(frappe.db.get_value("Pack Operator", first, "badge_set"))
+ 		set_badge(second, TEST_BADGE)
+ 		self.assertTrue(self.stored(second).badge_hash)
+ 
+ 	def test_badge_codes_must_be_short_printable_text(self):
+ 		operator = self.make_operator("OPT-1")
+-		for bad in ("abc", "x" * 65, "BADGE\n01", 12345):
++		for bad in ("abc", "1234567", "TB-0001", "x" * 65, "BADGE\n01", "BADGE 0001", 12345):
+ 			with self.assertRaises(frappe.ValidationError, msg=repr(bad)):
+ 				set_badge(operator, bad)
++		set_badge(operator, "TB-00001")  # 8 characters is the shortest badge code
++		self.assertTrue(self.stored(operator).badge_hash)
++
++	def test_a_badge_taken_by_a_parallel_request_gets_the_friendly_refusal(self):
++		from unittest.mock import patch
++
++		first, second = self.make_operator("OPT-1"), self.make_operator("OPT-2")
++		set_badge(first, TEST_BADGE)
++		real_exists = frappe.db.exists
++
++		def exists_without_badge_check(doctype, filters=None, *args, **kwargs):
++			if isinstance(filters, dict) and "badge_hash" in filters:
++				return None  # the other request had not committed yet when this one checked
++			return real_exists(doctype, filters, *args, **kwargs)
++
++		with patch.object(frappe.db, "exists", exists_without_badge_check):
++			with self.assertRaisesRegex(frappe.ValidationError, "already belongs to another operator"):
++				set_badge(second, TEST_BADGE)
++
++	def test_the_badge_salt_is_the_same_whichever_request_makes_it(self):
++		from frappe.cache_manager import clear_defaults_cache
++
++		from ob_packstation import credentials
++
++		def undo():  # roll back first, then drop the cached defaults, so no test salt lingers
++			frappe.db.rollback()
++			clear_defaults_cache("__global")
++
++		self.addCleanup(undo)
++		frappe.db.set_global(credentials.BADGE_SALT_KEY, "")
++		first = credentials.badge_salt()
++		frappe.db.set_global(credentials.BADGE_SALT_KEY, "")  # as if a parallel request made it too
++		second = credentials.badge_salt()
++		self.assertEqual(first, second)
++		self.assertEqual(len(bytes.fromhex(first)), 16)
++		self.assertEqual(frappe.db.get_global(credentials.BADGE_SALT_KEY), first)
++		frappe.db.set_global(credentials.BADGE_SALT_KEY, "00" * 16)
++		self.assertEqual(credentials.badge_salt(), "00" * 16)  # a stored salt always wins
++
++	def test_the_operator_list_is_post_only(self):
++		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[get_station_operators], ["POST"])
+ 
+ 	def test_station_gets_hashes_of_allowed_enabled_operators_and_can_verify_offline(self):
+ 		everywhere = self.make_operator("OPT-ALL", role="Supervisor")
+ 		here = self.make_operator("OPT-HERE", stations=["OP1"])
+ 		self.make_operator("OPT-THERE", stations=["OP2"])
+ 		self.make_operator("OPT-OFF", enabled=0)
+ 		self.make_operator("OPT-NOPIN", pin=None)
+ 		set_badge(here, TEST_BADGE)
+ 		reply = self.as_station()
+ 		operators = {row["operator_id"]: row for row in reply["operators"]}

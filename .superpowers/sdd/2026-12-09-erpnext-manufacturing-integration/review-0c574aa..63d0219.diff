@@ -1,0 +1,296 @@
+# Review package: 0c574aa..63d0219
+
+## Commits
+63d0219 feat: station telemetry on config pull
+
+## Files changed
+ ob_packstation/api.py            |  89 ++++++++++++++++++++++++++--
+ ob_packstation/tests/test_api.py | 124 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 207 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/ob_packstation/api.py b/ob_packstation/api.py
+index f056e89..43d9208 100644
+--- a/ob_packstation/api.py
++++ b/ob_packstation/api.py
+@@ -166,28 +166,50 @@ def station_items(station: frappe._dict) -> list[dict]:
+ 		fields=["item", *ITEM_SETTINGS],
+ 		order_by="idx asc",
+ 	)
+ 	listed = [item_config(station)]
+ 	for row in rows:
+ 		if row.item != station.item and not frappe.db.get_value("Item", row.item, "disabled"):
+ 			listed.append(item_config(row))
+ 	return listed
+ 
+ 
++# Telemetry a station may send with its config pull, shown on the Pack Station (read-only).
++# Device states are the words of the station's Devices screen.
++DEVICE_STATES = ("connected", "searching", "not_found", "error", "simulated")
++VERSION_LIMIT = 64
++SYNC_PENDING_LIMIT = 1_000_000_000
++
++
+ @frappe.whitelist()
+-def get_station_config() -> dict:
++def get_station_config(
++	sync_pending=None, scale_state=None, printer_state=None, software_version=None
++) -> dict:
+ 	"""Configuration of the calling user's pack station.
+ 
+ 	The top-level item keys describe the default item, as before the station could switch items;
+-	items lists every item the operator may pick (the default first)."""
++	items lists every item the operator may pick (the default first).
++
++	A newer station also reports its sync backlog, device states and software version; each is
++	optional (an older station sends none), and a value that is not valid is left out, never an
++	error: the config is what the station needs. The arguments carry no type hints on purpose,
++	so Frappe's type check cannot refuse the pull over a bad value."""
+ 	station = get_calling_station()
+-	touch_station(station)
++	telemetry = read_telemetry(
++		{
++			"sync_pending": sync_pending,
++			"scale_state": scale_state,
++			"printer_state": printer_state,
++			"software_version": software_version,
++		}
++	)
++	touch_station(station, changed_telemetry(station, telemetry))
+ 	return {
+ 		"station_code": station.station_code,
+ 		**item_config(station),
+ 		"default_item": station.item,
+ 		"items": station_items(station),
+ 	}
+ 
+ 
+ @frappe.whitelist()
+ def receive_carton(carton) -> dict:
+@@ -211,29 +233,84 @@ def receive_carton(carton) -> dict:
+ 			# contradiction is noted for review but never refuses the carton itself.
+ 			apply_label(code, read_label(*(payload.get(key) for key in LABEL_KEYS)), refuse_conflict=False)
+ 	touch_station(station)
+ 	return {
+ 		"carton_code": code,
+ 		"created": bool(created),
+ 		"label_status": frappe.db.get_value("Carton", code, "label_status"),
+ 	}
+ 
+ 
+-def touch_station(station: frappe._dict):
+-	"""Record contact; the flag makes Frappe commit even for a GET request.
++def touch_station(station: frappe._dict, values: dict | None = None):
++	"""Record contact (and any changed telemetry, in the same update); the flag makes Frappe
++	commit even for a GET request.
+ 
+ 	modified is left alone: a station calls every few seconds, and a bumped timestamp would stop
+ 	anyone saving the Pack Station form in Desk (and hide who last changed it)."""
+-	frappe.db.set_value("Pack Station", station.name, "last_seen", now_datetime(), update_modified=False)
++	frappe.db.set_value(
++		"Pack Station",
++		station.name,
++		{"last_seen": now_datetime(), **(values or {})},
++		update_modified=False,
++	)
+ 	frappe.flags.commit = True
+ 
+ 
++def read_telemetry(values: dict) -> dict:
++	"""The valid telemetry values sent; an absent or invalid value is left out."""
++	readers = {
++		"sync_pending": read_sync_pending,
++		"scale_state": read_device_state,
++		"printer_state": read_device_state,
++		"software_version": read_version,
++	}
++	telemetry = {}
++	for field, value in values.items():
++		if value is None:
++			continue
++		value = readers[field](value)
++		if value is not None:
++			telemetry[field] = value
++	return telemetry
++
++
++def read_sync_pending(value) -> int | None:
++	"""A whole count of cartons from 0 up; sent as text by a GET."""
++	if isinstance(value, bool):
++		return None
++	if isinstance(value, str) and value.strip().isdigit():
++		value = int(value.strip())
++	if isinstance(value, int) and 0 <= value <= SYNC_PENDING_LIMIT:
++		return value
++	return None
++
++
++def read_device_state(value) -> str | None:
++	return value if isinstance(value, str) and value in DEVICE_STATES else None
++
++
++def read_version(value) -> str | None:
++	"""Printable text, cut to its cap; blank or anything else is left out."""
++	if not isinstance(value, str):
++		return None
++	value = value.strip()[:VERSION_LIMIT]
++	return value if value and value.isprintable() else None
++
++
++def changed_telemetry(station: frappe._dict, telemetry: dict) -> dict:
++	"""The telemetry values that differ from the stored ones (nothing to read when none sent)."""
++	if not telemetry:
++		return {}
++	stored = frappe.db.get_value("Pack Station", station.name, list(telemetry), as_dict=True)
++	return {field: value for field, value in telemetry.items() if stored.get(field) != value}
++
++
+ def validate_owner(code, station: frappe._dict):
+ 	"""Throw ValidationError when the carton code already belongs to another station."""
+ 	if frappe.db.get_value("Carton", code, "station") != station.name:
+ 		frappe.throw(_("Carton code {0} is already in use").format(code), frappe.ValidationError)
+ 
+ 
+ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None) -> str:
+ 	"""Reasons a person should look at this carton; empty when it looks normal.
+ 
+ 	A carton of a listed item is checked against that item's settings; any other item is noted
+diff --git a/ob_packstation/tests/test_api.py b/ob_packstation/tests/test_api.py
+index ef78bb5..873ab69 100644
+--- a/ob_packstation/tests/test_api.py
++++ b/ob_packstation/tests/test_api.py
+@@ -687,10 +687,134 @@ class TestStationApi(IntegrationTestCase):
+ 		payload = self.payload(weights=(500,) * 12)
+ 		payload.update(packs_per_carton=12, items_per_pack=50, qty=600)
+ 		receive_carton(payload)
+ 		self.assertFalse(frappe.db.get_value("Carton", "API1-0001", "review_note"))
+ 
+ 	def test_bad_packs_per_carton_snapshot_is_refused(self):
+ 		for value in (0, -1, 2.5, "12", True):
+ 			payload = self.payload()
+ 			payload["packs_per_carton"] = value
+ 			self.assert_rejected_and_not_stored(payload)
++
++	# --- Task 5: station telemetry on the config pull ----------------------------------------
++
++	TELEMETRY = ("sync_pending", "scale_state", "printer_state", "software_version")
++
++	def telemetry(self):
++		return frappe.db.get_value("Pack Station", "API1", self.TELEMETRY, as_dict=True)
++
++	def test_config_pull_stores_the_station_telemetry(self):
++		# A GET sends every value as text; the count is stored as a number.
++		reply = get_station_config(
++			sync_pending="3", scale_state="connected", printer_state="not_found", software_version="0.1.0"
++		)
++		self.assertEqual(reply["station_code"], "API1")
++		self.assertEqual(
++			self.telemetry(),
++			{
++				"sync_pending": 3,
++				"scale_state": "connected",
++				"printer_state": "not_found",
++				"software_version": "0.1.0",
++			},
++		)
++
++	def test_an_old_station_without_telemetry_keeps_the_stored_values(self):
++		get_station_config(
++			sync_pending=2, scale_state="error", printer_state="simulated", software_version="1.0"
++		)
++		reply = get_station_config()
++		self.assertEqual(reply["station_code"], "API1")
++		self.assertEqual(
++			self.telemetry(),
++			{
++				"sync_pending": 2,
++				"scale_state": "error",
++				"printer_state": "simulated",
++				"software_version": "1.0",
++			},
++		)
++
++	def test_a_long_version_is_cut_to_its_cap(self):
++		get_station_config(software_version="1." + "9" * 500)
++		self.assertEqual(self.telemetry().software_version, "1." + "9" * 62)
++
++	def test_bad_telemetry_values_are_dropped_and_the_config_still_returns(self):
++		get_station_config(
++			sync_pending=4, scale_state="connected", printer_state="connected", software_version="1.0"
++		)
++		bad = [
++			{"sync_pending": "many"},
++			{"sync_pending": -1},
++			{"sync_pending": True},
++			{"sync_pending": 10**12},
++			{"sync_pending": "2.5"},
++			{"scale_state": "<script>alert(1)</script>"},
++			{"scale_state": "connected" * 100},
++			{"printer_state": ["connected"]},
++			{"printer_state": ""},
++			{"software_version": "1.0\n<b>x</b>\x00"},
++			{"software_version": {"v": 1}},
++			{"software_version": "   "},
++		]
++		for values in bad:
++			with self.subTest(values=values):
++				reply = get_station_config(**values)
++				self.assertEqual(reply["station_code"], "API1")
++				self.assertEqual(
++					self.telemetry(),
++					{
++						"sync_pending": 4,
++						"scale_state": "connected",
++						"printer_state": "connected",
++						"software_version": "1.0",
++					},
++				)
++
++	def test_telemetry_does_not_change_modified(self):
++		before = frappe.db.get_value("Pack Station", "API1", ["modified", "modified_by"], as_dict=True)
++		get_station_config(
++			sync_pending=7, scale_state="searching", printer_state="error", software_version="2.0"
++		)
++		after = frappe.db.get_value("Pack Station", "API1", ["modified", "modified_by"], as_dict=True)
++		self.assertEqual(after, before)
++		self.assertEqual(self.telemetry().sync_pending, 7)
++
++	def test_unchanged_telemetry_writes_only_last_seen(self):
++		values = {
++			"sync_pending": 1,
++			"scale_state": "connected",
++			"printer_state": "connected",
++			"software_version": "1",
++		}
++		get_station_config(**values)
++		with patch("ob_packstation.api.frappe.db.set_value", wraps=frappe.db.set_value) as set_value:
++			get_station_config(**values)
++		self.assertEqual(set_value.call_count, 1)
++		written = set_value.call_args.args[2]
++		self.assertEqual(list(written), ["last_seen"])
++
++	def test_changed_telemetry_is_written_with_last_seen_in_one_update(self):
++		get_station_config(sync_pending=1, scale_state="connected")
++		with patch("ob_packstation.api.frappe.db.set_value", wraps=frappe.db.set_value) as set_value:
++			get_station_config(sync_pending=0, scale_state="connected")
++		self.assertEqual(set_value.call_count, 1)
++		self.assertEqual(set(set_value.call_args.args[2]), {"last_seen", "sync_pending"})
++		self.assertEqual(set_value.call_args.kwargs, {"update_modified": False})
++
++	def test_the_request_path_passes_telemetry_and_ignores_unknown_fields(self):
++		# frappe.call is how the request handler calls a whitelisted method with the form values:
++		# fields this app does not know (from a newer station) are left out, never an error.
++		reply = frappe.call(
++			"ob_packstation.api.get_station_config",
++			sync_pending="5",
++			scale_state="connected",
++			battery_state="low",
++		)
++		self.assertEqual(reply["station_code"], "API1")
++		self.assertEqual(self.telemetry().sync_pending, 5)
++
++	def test_telemetry_fields_are_read_only_on_the_station_form(self):
++		meta = frappe.get_meta("Pack Station")
++		for fieldname in self.TELEMETRY:
++			with self.subTest(fieldname=fieldname):
++				self.assertTrue(meta.get_field(fieldname).read_only)

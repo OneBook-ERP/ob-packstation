@@ -1,0 +1,1774 @@
+diff --git a/ob_packstation/pack_station/doctype/carton/carton.py b/ob_packstation/pack_station/doctype/carton/carton.py
+index 5253f63..b329f01 100644
+--- a/ob_packstation/pack_station/doctype/carton/carton.py
++++ b/ob_packstation/pack_station/doctype/carton/carton.py
+@@ -66,16 +66,17 @@ class Carton(Document):
+ 
+ 			refresh_totals(self.shift_run)
+ 
+ 	def validate(self):
+ 		self.validate_quantity()
+ 		self.validate_totals()
+ 		self.validate_sequences()
+ 		self.validate_unchanged()
++		self.validate_shift_run_open()
+ 
+ 	def validate_totals(self):
+ 		expected_total = sum(pack.weight_grams or 0 for pack in self.packs)
+ 		if self.total_weight_grams != expected_total:
+ 			frappe.throw(
+ 				_("Total weight {0} g does not match packs total {1} g").format(
+ 					self.total_weight_grams, expected_total
+ 				)
+@@ -123,16 +124,29 @@ class Carton(Document):
+ 		else:
+ 			changed += self.changed_fields(before, [*STOCK_FIELDS, *SHIFT_FIELDS])
+ 			if before.stock_entry or before.stock_status in POSTED_STATUSES:
+ 				changed += self.changed_fields(before, ["status", "work_order", "warehouse", "company"])
+ 		if changed:
+ 			changed = list(dict.fromkeys(changed))
+ 			frappe.throw(_("A closed carton cannot be changed: {0}").format(", ".join(changed)))
+ 
++	def validate_shift_run_open(self):
++		"""A carton counted in a closed Shift Run stays as it was posted: no void or restore."""
++		before = self.get_doc_before_save()
++		if not before or not self.shift_run or self.flags.stock_posting or before.status == self.status:
++			return
++		status = frappe.db.get_value("Shift Run", self.shift_run, "status")
++		if status and status != "Open":
++			frappe.throw(
++				_(
++					"Carton {0} is in Shift Run {1}, which is {2}: it can no longer be voided or restored"
++				).format(self.name, self.shift_run, status)
++			)
++
+ 	def changed_fields(self, before, fields, exclude=()):
+ 		return [
+ 			field
+ 			for field in fields
+ 			if field not in exclude and self.normalize(self, field) != self.normalize(before, field)
+ 		]
+ 
+ 	def data_fieldnames(self):
+diff --git a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+index 46b4ffa..b8fb25c 100644
+--- a/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
++++ b/ob_packstation/pack_station/doctype/pack_station_settings/pack_station_settings.json
+@@ -1,14 +1,14 @@
+ {
+  "doctype": "DocType",
+  "name": "Pack Station Settings",
+  "module": "Pack Station",
+  "creation": "2026-12-09 00:00:00.000000",
+- "modified": "2026-12-10 09:00:00.000000",
++ "modified": "2026-12-10 15:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "issingle": 1,
+  "field_order": [
+   "enable_stock_posting",
+   "default_mode",
+   "default_stock_basis",
+@@ -19,17 +19,20 @@
+   "posting_section",
+   "posting_user",
+   "max_attempts",
+   "shift_section",
+   "shifts",
+   "default_io_ratio",
+   "item_standards",
+   "scrap_item",
+-  "scrap_warehouse"
++  "scrap_warehouse",
++  "foil_warehouse",
++  "wip_warehouse",
++  "fg_warehouse"
+  ],
+  "fields": [
+   {
+    "fieldname": "enable_stock_posting",
+    "fieldtype": "Check",
+    "label": "Enable Stock Posting",
+    "default": "0",
+    "description": "Post each received carton to stock. Off: cartons are recorded only (stock status Not Applicable)."
+@@ -135,16 +138,37 @@
+    "options": "Item",
+    "default": "Aluminium Scrap"
+   },
+   {
+    "fieldname": "scrap_warehouse",
+    "fieldtype": "Link",
+    "label": "Scrap Warehouse",
+    "options": "Warehouse"
++  },
++  {
++   "fieldname": "foil_warehouse",
++   "fieldtype": "Link",
++   "label": "Foil Warehouse",
++   "options": "Warehouse",
++   "description": "Shift close takes the foil from here when the BOM row names no source warehouse"
++  },
++  {
++   "fieldname": "wip_warehouse",
++   "fieldtype": "Link",
++   "label": "Work In Progress Warehouse",
++   "options": "Warehouse",
++   "description": "Shift close moves the foil here for its Work Orders (else the company default)"
++  },
++  {
++   "fieldname": "fg_warehouse",
++   "fieldtype": "Link",
++   "label": "Finished Goods Warehouse",
++   "options": "Warehouse",
++   "description": "Shift close receives the cartons here when the BOM names no target warehouse (else the company default)"
+   }
+  ],
+  "permissions": [
+   {
+    "role": "System Manager",
+    "read": 1,
+    "write": 1,
+    "create": 1,
+diff --git a/ob_packstation/pack_station/doctype/shift_run/shift_run.py b/ob_packstation/pack_station/doctype/shift_run/shift_run.py
+index 2579db3..aa343e4 100644
+--- a/ob_packstation/pack_station/doctype/shift_run/shift_run.py
++++ b/ob_packstation/pack_station/doctype/shift_run/shift_run.py
+@@ -1,12 +1,36 @@
++import frappe
++from frappe import _
+ from frappe.model.document import Document
++from frappe.utils import flt
+ 
+-from ob_packstation.shift_run import apply_balance, run_key
++from ob_packstation.shift_run import KG_PRECISION, OPEN, apply_balance, run_key
+ 
+ 
+ class ShiftRun(Document):
+ 	"""One line's tally for one shift. Created and totalled by the server as cartons arrive."""
+ 
+ 	def validate(self):
+ 		# The unique key behind "one run per line, shift and date", whoever creates the run.
+ 		self.run_key = run_key(self.line, self.shift, self.shift_date)
++		self.validate_closed_input()
+ 		apply_balance(self)
++
++	def validate_closed_input(self):
++		"""Once closed, the input kg and its split are what the posting uses: a Desk save may not
++		change them."""
++		before = self.get_doc_before_save()
++		if not before or (before.status or OPEN) == OPEN:
++			return
++
++		def kg(document):
++			return [
++				flt(document.input_kg, KG_PRECISION),
++				*sorted((row.item or "", flt(row.input_kg_allocated, KG_PRECISION)) for row in document.items),
++			]
++
++		if kg(self) != kg(before):
++			frappe.throw(
++				_("Shift Run {0} is {1}: its input kg and allocation can no longer be changed").format(
++					self.name, before.status
++				)
++			)
+diff --git a/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json
+index 1fa132f..b60e968 100644
+--- a/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json
++++ b/ob_packstation/pack_station/doctype/shift_run_item/shift_run_item.json
+@@ -1,36 +1,38 @@
+ {
+  "doctype": "DocType",
+  "name": "Shift Run Item",
+  "module": "Pack Station",
+  "creation": "2026-12-10 12:00:00.000000",
+- "modified": "2026-12-10 12:00:00.000000",
++ "modified": "2026-12-10 15:00:00.000000",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "engine": "InnoDB",
+  "editable_grid": 1,
+  "istable": 1,
+  "field_order": [
+   "item",
+   "cartons",
+   "pieces",
+   "net_kg",
+   "input_kg_allocated",
+   "work_order",
+   "job_card",
++  "material_transfer",
+   "stock_entry"
+  ],
+  "fields": [
+   {"fieldname": "item", "fieldtype": "Link", "label": "Item", "options": "Item", "in_list_view": 1, "read_only": 1},
+   {"fieldname": "cartons", "fieldtype": "Int", "label": "Cartons", "in_list_view": 1, "read_only": 1},
+   {"fieldname": "pieces", "fieldtype": "Int", "label": "Pieces", "in_list_view": 1, "read_only": 1, "description": "Derived from the pack count and items per pack"},
+   {"fieldname": "net_kg", "fieldtype": "Float", "label": "Output kg", "precision": "3", "in_list_view": 1, "read_only": 1, "description": "Weighed kg of the cartons"},
+   {"fieldname": "input_kg_allocated", "fieldtype": "Float", "label": "Input kg Allocated", "precision": "3", "in_list_view": 1},
+   {"fieldname": "work_order", "fieldtype": "Link", "label": "Work Order", "options": "Work Order", "read_only": 1, "no_copy": 1},
+   {"fieldname": "job_card", "fieldtype": "Link", "label": "Job Card", "options": "Job Card", "read_only": 1, "no_copy": 1},
++  {"fieldname": "material_transfer", "fieldtype": "Link", "label": "Material Transfer", "options": "Stock Entry", "read_only": 1, "no_copy": 1, "description": "The foil moved to the Work Order's WIP warehouse"},
+   {"fieldname": "stock_entry", "fieldtype": "Link", "label": "Stock Entry", "options": "Stock Entry", "read_only": 1, "no_copy": 1}
+  ],
+  "permissions": [],
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "states": []
+ }
+diff --git a/ob_packstation/shift_close.py b/ob_packstation/shift_close.py
+new file mode 100644
+index 0000000..93621d7
+--- /dev/null
++++ b/ob_packstation/shift_close.py
+@@ -0,0 +1,794 @@
++"""Shift close: turn a Shift Run into ERPNext's own production records with the true numbers.
++
++The supervisor enters the shift's input kg of foil (close). Per item of the run, a background job
++(post_shift_run) then makes, in this order:
++
++1. a Work Order for what the cartons were worth (submitted; ERPNext makes its Job Card),
++2. the Job Card, with one time log per operator (first to last carton of that item, their quantity
++   and Employee), submitted: ERPNext refuses the Manufacture entry before it,
++3. a Material Transfer for Manufacture of the item's allocated foil kg, foil warehouse to WIP,
++4. one Manufacture entry that consumes those kg from WIP, receives the finished goods (one Serial No
++   per carton: the carton code) and books the scrap (allocated kg minus the cartons' net kg) at zero
++   rate; the cartons become Posted with it.
++
++Each step creates one document and stores its name on the Shift Run Item row in the same
++transaction, which is committed before the next step: a retry or a Repost resumes after the last
++recorded document and never makes a second one. The run row is locked first in every step (then
++its item rows, then the cartons, then ERPNext's own rows), and compared with this transaction's
++snapshot as stock_posting.lock_work_order does (MariaDB REPEATABLE READ)."""
++
++from datetime import timedelta
++
++import frappe
++from frappe import _, _lt
++from frappe.utils import cint, cstr, flt, get_datetime, now_datetime
++
++from ob_packstation import stock_posting
++from ob_packstation.shift_run import KG_PRECISION, RUN, get_scrap_item, refresh_totals, shift_span
++from ob_packstation.stock_posting import (
++	CARTON,
++	MANAGER_ROLES,
++	POSTED,
++	SHIFT_CLOSE,
++	StaleCarton,
++	StaleWorkOrder,
++	effective_basis,
++	error_text,
++	explain_retry,
++	finished_row,
++	get_settings,
++	get_station,
++	is_retryable,
++	item_posting_problem,
++	mode_a_blocked,
++	posting_conversion,
++	posting_enabled,
++	run_as,
++	station_row,
++	stock_quantity,
++)
++
++# The one operation a shift BOM carries, on the run's line.
++OPERATION = "Weigh and Pack"
++OPEN, CLOSED, POSTING, FAILED = "Open", "Closed", "Posting", "Failed"
++AWAITING = "Awaiting Shift Close"
++JOB = "ob_packstation.shift_close.post_shift_run"
++STEP = "ob_packstation_shift_close_step"
++# A deadlock or lock timeout is tried this many times in one job before the run is Failed.
++RETRIES = 3
++JOB_TIMEOUT = 3600
++KG_UOMS = ("kg", "kgs", "kilogram", "kilograms")
++
++# The Shift Run values a step depends on, and its item rows'; see lock_run.
++RUN_STATE = ("name", "status", "line", "shift", "shift_date", "input_kg", "modified")
++ROW_FIELDS = (
++	"name",
++	"idx",
++	"item",
++	"cartons",
++	"net_kg",
++	"input_kg_allocated",
++	"work_order",
++	"job_card",
++	"material_transfer",
++	"stock_entry",
++)
++# The steps in order: the Shift Run Item field that records each one's document.
++STEPS = ("work_order", "job_card", "material_transfer", "stock_entry")
++STEP_LABELS = {
++	"work_order": _lt("Work Order"),
++	"job_card": _lt("Job Card"),
++	"material_transfer": _lt("Material Transfer"),
++	"stock_entry": _lt("Manufacture entry"),
++}
++
++RETRY_MESSAGES = {
++	StaleWorkOrder: _lt("A Work Order of the shift run changed - try again"),
++	StaleCarton: _lt("A carton of the shift run changed - try again"),
++	None: _lt("Another process was busy with this shift run - try again"),
++}
++
++
++class StaleShiftRun(frappe.RetryBackgroundJobError):
++	"""This transaction's snapshot of a Shift Run is older than the row: run the step again.
++
++	As StaleWorkOrder: args[0] is 1020, so frappe.db.is_deadlocked recognises it."""
++
++	def __init__(self, name: str):
++		super().__init__(1020, _("Shift Run {0} changed while it was being posted").format(name))
++
++	def __str__(self):
++		return str(self.args[1])
++
++
++# -- transactions (tests replace these: they run inside one rolled-back transaction) ----------
++
++
++def commit():
++	frappe.db.commit()
++
++
++def rollback_transaction():
++	frappe.db.rollback()
++
++
++# -- locks --------------------------------------------------------------------------------
++
++
++def run_snapshot(name: str):
++	"""The run as this transaction's snapshot shows it (a plain, consistent read)."""
++	return frappe.db.get_value(RUN, name, RUN_STATE, as_dict=True)
++
++
++def rows_snapshot(name: str, for_update=False):
++	return frappe.db.sql(
++		"select {} from `tabShift Run Item` where parent = %s and parenttype = %s order by idx{}".format(
++			", ".join(f"`{field}`" for field in ROW_FIELDS), " for update" if for_update else ""
++		),
++		(name, RUN),
++		as_dict=True,
++	)
++
++
++def lock_run(name: str):
++	"""Lock the run and its item rows; (run, rows) as they are now.
++
++	The lock alone is not enough at REPEATABLE READ (see stock_posting.lock_work_order): a document
++	recorded by a step another job committed after this transaction's snapshot would be invisible to
++	every plain read that follows. So the locked rows are compared with the snapshot's, and a
++	difference raises StaleShiftRun: the step runs again in a fresh transaction."""
++	current = frappe.db.get_value(RUN, name, RUN_STATE, as_dict=True, for_update=True)
++	if not current:
++		raise frappe.DoesNotExistError(_("Shift Run {0} not found").format(name))
++	rows = rows_snapshot(name, for_update=True)
++	if current != run_snapshot(name) or rows != rows_snapshot(name):
++		raise StaleShiftRun(name)
++	return current, rows
++
++
++# -- close ---------------------------------------------------------------------------------
++
++
++def close(name: str, input_kg, allocation=None) -> dict:
++	"""Record the input kg and its split over the items, check everything the posting needs, and
++	queue the posting. Nothing is created and the run stays Open when anything is missing."""
++	settings = get_settings()
++	if not posting_enabled(settings):
++		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
++	run, _rows = lock_run(name)
++	if run.status != OPEN:
++		frappe.throw(_("Shift Run {0} is {1}: only an Open run can be closed").format(name, run.status))
++	input_kg = flt(input_kg, KG_PRECISION)
++	if input_kg <= 0:
++		frappe.throw(_("Enter the input kg: the foil put into the line this shift"))
++	refresh_totals(name)
++	output_kg = flt(frappe.db.get_value(RUN, name, "output_kg"), KG_PRECISION)
++	if input_kg < output_kg:
++		frappe.throw(
++			_("Input {0} kg is less than the output {1} kg: scrap cannot be negative").format(
++				fmt(input_kg), fmt(output_kg)
++			)
++		)
++	rows = [row for row in rows_snapshot(name) if cint(row.cartons) > 0]
++	if not rows:
++		frappe.throw(_("Shift Run {0} has no cartons to post").format(name))
++	kg_by_item = {}
++	for row in rows:
++		kg_by_item[row.item] = kg_by_item.get(row.item, 0) + flt(row.net_kg)
++	shares = allocate(input_kg, kg_by_item, allocation)
++	problems = []
++	plans = []
++	for row in rows:
++		plan, found = item_plan(run, row, settings, allocated=shares[row.item])
++		problems += found
++		plans.append(plan)
++	problems += foil_shortages(plans)
++	if problems:
++		frappe.throw("<br>".join(dict.fromkeys(problems)), title=_("Shift Run cannot be closed"))
++	for row in rows_snapshot(name):
++		frappe.db.set_value(
++			"Shift Run Item", row.name, "input_kg_allocated", shares.get(row.item, 0), update_modified=False
++		)
++	frappe.db.set_value(RUN, name, {"input_kg": input_kg, "status": CLOSED, "error": None})
++	refresh_totals(name)
++	frappe.get_doc(RUN, name).add_comment(
++		"Info", _("Closed by {0} with {1} kg input").format(frappe.session.user, fmt(input_kg))
++	)
++	queue(name)
++	return {"name": name, "status": CLOSED, "allocation": shares}
++
++
++def repost(name: str) -> str:
++	"""Post a Failed run again: it resumes after the last document recorded on its rows; its status.
++
++	A Closed or Posting run whose job was lost (the queue failed, the worker stopped) is queued again
++	as it is; a job still queued or running is not queued twice (job id), and two jobs at once
++	would only take turns on the run lock, each step finding the other's documents."""
++	if not posting_enabled():
++		frappe.throw(_("Stock posting is turned off in Pack Station Settings"))
++	run, _rows = lock_run(name)
++	if run.status not in (FAILED, CLOSED, POSTING):
++		frappe.throw(_("Shift Run {0} is {1}: only a Failed run can be reposted").format(name, run.status))
++	status = POSTING if run.status == POSTING else CLOSED
++	frappe.db.set_value(RUN, name, {"status": status, "error": None})
++	frappe.get_doc(RUN, name).add_comment(
++		"Info", _("Reposted by {0} (was {1})").format(frappe.session.user, run.status)
++	)
++	queue(name)
++	return status
++
++
++def queue(name: str):
++	stock_posting.after_commit(lambda: start_job(name))
++
++
++def start_job(name: str) -> bool:
++	try:
++		frappe.enqueue(
++			JOB,
++			name=name,
++			queue="long",
++			timeout=JOB_TIMEOUT,
++			job_id=f"ob_packstation_post_shift_run::{name}",
++			deduplicate=True,
++		)
++	except Exception:
++		try:
++			frappe.logger("ob_packstation").exception(f"Could not queue the posting of shift run {name}")
++		except Exception:
++			pass
++		return False
++	return True
++
++
++def allocate(input_kg, kg_by_item: dict, allocation=None) -> dict:
++	"""The input kg split over the items: {item: kg}, adding up to input_kg exactly (3 decimals).
++
++	Without an allocation the split follows the output kg of each item and the rounding remainder
++	goes to the item with the most output. A given allocation ({item: kg}, or its JSON) must name
++	every item of the run, each above 0, and add up to the input."""
++	input_kg = flt(input_kg, KG_PRECISION)
++	if isinstance(allocation, str) and allocation.strip() in ("", "{}", "null"):
++		allocation = None
++	if allocation not in (None, {}):
++		return given_allocation(input_kg, kg_by_item, allocation)
++	total = sum(flt(kg) for kg in kg_by_item.values())
++	if total > 0:
++		shares = {item: flt(input_kg * flt(kg) / total, KG_PRECISION) for item, kg in kg_by_item.items()}
++	else:
++		shares = {item: flt(input_kg / len(kg_by_item), KG_PRECISION) for item in kg_by_item}
++	largest = max(kg_by_item, key=lambda item: flt(kg_by_item[item]))
++	shares[largest] = flt(shares[largest] + input_kg - sum(shares.values()), KG_PRECISION)
++	return shares
++
++
++def given_allocation(input_kg, kg_by_item: dict, allocation) -> dict:
++	given = allocation
++	if isinstance(allocation, str):
++		try:
++			given = frappe.parse_json(allocation)
++		except ValueError:
++			given = None
++	if not isinstance(given, dict):
++		frappe.throw(_("This is not a valid allocation: give the input kg of each item"))
++	for item in given:
++		if item not in kg_by_item:
++			frappe.throw(_("Item {0} is not in this shift run").format(item))
++	shares = {}
++	for item in kg_by_item:
++		if given.get(item) in (None, ""):
++			frappe.throw(_("The allocation gives no input kg for {0}").format(item))
++		shares[item] = flt(given[item], KG_PRECISION)
++		if shares[item] <= 0:
++			frappe.throw(_("The input kg for {0} must be more than 0").format(item))
++	total = flt(sum(shares.values()), KG_PRECISION)
++	if total != input_kg:
++		frappe.throw(
++			_("The allocation adds up to {0} kg, not the input {1} kg").format(fmt(total), fmt(input_kg))
++		)
++	return shares
++
++
++def fmt(value) -> str:
++	return f"{flt(value, KG_PRECISION):g}"
++
++
++# -- what one item posts -------------------------------------------------------------------
++
++
++def item_plan(run, row, settings, allocated=None):
++	"""What the item's documents will hold, and every problem in the way: (plan, problems).
++
++	Quantities are in the item's stock UOM, as the per-carton engine posts the same cartons under
++	each station's stock basis: one per carton (Carton), the packs or the pieces times their UOM
++	conversion (Pack, Piece). Once a Work Order exists its BOM and warehouses are used."""
++	problems = []
++	plan = frappe._dict(
++		run=run.name,
++		item=row.item,
++		allocated=flt(row.input_kg_allocated if allocated is None else allocated, KG_PRECISION),
++		net_kg=flt(row.net_kg, KG_PRECISION),
++		remarks=_("Shift Run {0}: {1} shift of {2} on line {3}").format(
++			run.name, run.shift, run.shift_date, run.line
++		),
++	)
++	if not run.line:
++		problems.append(_("Shift Run {0} has no line").format(run.name))
++	item = frappe.db.get_value(
++		"Item",
++		row.item,
++		["stock_uom", "variant_of", "has_serial_no", "is_stock_item", "disabled"],
++		as_dict=True,
++	)
++	if not item:
++		return plan, [*problems, _("Item {0} not found").format(row.item)]
++	if not cint(item.is_stock_item):
++		problems.append(_("Item {0} is not a stock item").format(row.item))
++	cartons = locked_cartons(run.name, row.item)
++	plan.cartons = [carton.name for carton in cartons]
++	plan.qty, needs, bases = carton_quantities(cartons, item, settings, problems)
++	plan.serial = bool(cint(item.has_serial_no))
++	for basis in bases:
++		problem = item_posting_problem(row.item, SHIFT_CLOSE, basis)
++		if problem:
++			problems.append(problem)
++		elif basis == CARTON and not plan.serial:
++			problems.append(
++				_(
++					"Item {0} has no serial numbers: each carton code becomes a Serial No at shift close; "
++					"enable stock tracking with serial numbers for it"
++				).format(row.item)
++			)
++	if plan.serial and mode_a_blocked():
++		problems.append(
++			_(
++				"Turn off 'Make Serial No / Batch from Work Order' in Manufacturing Settings: it would "
++				"replace the carton codes as serial numbers"
++			)
++		)
++	plan.operators = operator_logs(run, cartons, needs, settings, problems)
++	problems += bom_problems(plan, run, row, settings)
++	plan.scrap_kg = flt(plan.allocated - plan.net_kg, KG_PRECISION)
++	if plan.scrap_kg > 0:
++		plan.scrap_item = get_scrap_item()
++		if not frappe.db.exists("Item", plan.scrap_item):
++			problems.append(
++				_("Scrap item {0} not found: set Scrap Item in Pack Station Settings").format(plan.scrap_item)
++			)
++		plan.scrap_warehouse = settings.get("scrap_warehouse") or plan.fg_warehouse
++	return plan, problems
++
++
++def locked_cartons(run: str, item: str):
++	"""The item's cartons waiting in the run, read with a lock (current rows; see refresh_totals)."""
++	return frappe.db.sql(
++		"""select name, station, item, qty, pack_count, operator, closed_at
++		from `tabCarton`
++		where shift_run = %s and item = %s and status = 'Closed' and stock_status = %s
++		order by closed_at, name for update""",
++		(run, item, AWAITING),
++		as_dict=True,
++	)
++
++
++def carton_quantities(cartons, item, settings, problems):
++	"""(total, {carton: quantity}, bases seen) in the item's stock UOM."""
++	stations = {}
++	needs = {}
++	bases = []
++	for carton in cartons:
++		if carton.station not in stations:
++			station = get_station(carton.station)
++			workstation = frappe.db.get_value("Pack Station", carton.station, "workstation")
++			if not workstation:
++				problems.append(
++					_("Station {0} has no line: set its Workstation, then close the run again").format(
++						(station and station.station_code) or carton.station
++					)
++				)
++			basis = effective_basis(station_row(frappe._dict(item=carton.item), station), settings)
++			factor = 1.0 if basis == CARTON else posting_conversion(carton.item, item, basis)
++			stations[carton.station] = (basis, factor)
++			if basis not in bases:
++				bases.append(basis)
++		basis, factor = stations[carton.station]
++		needs[carton.name] = flt(stock_quantity(carton, basis) * flt(factor))
++	return flt(sum(needs.values()), 6), needs, bases
++
++
++def shift_window(run, settings):
++	"""(start, end) of the run's shift, or None when the shift is no longer set up."""
++	for shift in settings.get("shifts") or []:
++		if shift.shift_name == run.shift:
++			start, length = shift_span(shift)
++			begin = get_datetime(run.shift_date) + timedelta(seconds=start)
++			return begin, begin + timedelta(seconds=length)
++	return None
++
++
++def operator_logs(run, cartons, needs, settings, problems):
++	"""One time log per operator: their first to last carton of the item, their quantity, their
++	Employee. Times are kept inside the run's shift: a late carton (closed in an earlier shift)
++	counts from this shift's start, so the log cannot overlap the earlier run's Job Card."""
++	window = shift_window(run, settings)
++
++	def inside(moment):
++		moment = get_datetime(moment)
++		if window:
++			moment = min(max(moment, window[0]), window[1])
++		return moment
++
++	logs = {}
++	missing = 0
++	for carton in cartons:
++		if not carton.operator:
++			missing += 1
++			continue
++		log = logs.setdefault(carton.operator, frappe._dict(operator=carton.operator, qty=0, times=[]))
++		log.qty += needs[carton.name]
++		log.times.append(inside(carton.closed_at))
++	if missing:
++		problems.append(
++			_("{0} carton of item {1} has no operator").format(missing, cartons[0].item)
++			if missing == 1
++			else _("{0} cartons of item {1} have no operator").format(missing, cartons[0].item)
++		)
++	result = []
++	for operator in sorted(logs):
++		log = logs[operator]
++		employee = frappe.db.get_value("Pack Operator", operator, "employee")
++		if not employee:
++			problems.append(_("Operator {0} has no Employee: set it on the Pack Operator").format(operator))
++		result.append(
++			frappe._dict(
++				operator=operator,
++				employee=employee,
++				from_time=min(log.times),
++				to_time=max(log.times),
++				qty=flt(log.qty, 6),
++			)
++		)
++	return result
++
++
++def bom_problems(plan, run, row, settings) -> list:
++	"""Set the plan's BOM, foil, company and warehouses; the problems found."""
++	problems = []
++	order = (
++		frappe.db.get_value(
++			"Work Order",
++			row.work_order,
++			["bom_no", "company", "source_warehouse", "wip_warehouse", "fg_warehouse", "qty"],
++			as_dict=True,
++		)
++		if row.get("work_order")
++		else None
++	)
++	plan.bom = order.bom_no if order else default_bom(row.item)
++	plan.fg_warehouse = order.fg_warehouse if order else None
++	if not plan.bom:
++		return [_("Item {0} has no default BOM: make one with the operation {1}").format(row.item, OPERATION)]
++	bom = frappe.get_doc("BOM", plan.bom)
++	plan.company = bom.company
++	operations = (
++		[(op.operation, op.workstation) for op in bom.operations] if cint(bom.with_operations) else []
++	)
++	if not order and operations != [(OPERATION, run.line)]:
++		problems.append(
++			_(
++				"BOM {0} of item {1} needs the operation {2} on workstation {3}, and no other operation"
++			).format(bom.name, row.item, OPERATION, run.line)
++		)
++	if len(bom.items) != 1:
++		problems.append(
++			_("BOM {0} of item {1} must have one raw material (the foil), not {2}").format(
++				bom.name, row.item, len(bom.items)
++			)
++		)
++		return problems
++	raw = bom.items[0]
++	plan.foil = raw.item_code
++	foil_uom = frappe.db.get_value("Item", plan.foil, "stock_uom")
++	if cstr(foil_uom).lower() not in KG_UOMS:
++		problems.append(
++			_("Raw material {0} of BOM {1} must be kept in Kg (its stock UOM is {2})").format(
++				plan.foil, bom.name, foil_uom
++			)
++		)
++	company = frappe.get_cached_value(
++		"Company", plan.company, ["default_wip_warehouse", "default_fg_warehouse"]
++	)
++	if order:
++		plan.foil_warehouse, plan.wip_warehouse = order.source_warehouse, order.wip_warehouse
++		return problems
++	plan.foil_warehouse = (
++		raw.source_warehouse or bom.get("default_source_warehouse") or settings.get("foil_warehouse")
++	)
++	plan.wip_warehouse = settings.get("wip_warehouse") or company[0]
++	plan.fg_warehouse = bom.get("default_target_warehouse") or settings.get("fg_warehouse") or company[1]
++	for value, label in (
++		(plan.foil_warehouse, _("Foil Warehouse")),
++		(plan.wip_warehouse, _("Work In Progress Warehouse")),
++		(plan.fg_warehouse, _("Finished Goods Warehouse")),
++	):
++		if not value:
++			problems.append(_("No {0}: set it in Pack Station Settings").format(label))
++	return problems
++
++
++def default_bom(item: str) -> str | None:
++	return frappe.db.get_value("BOM", {"item": item, "is_default": 1, "is_active": 1, "docstatus": 1}, "name")
++
++
++def foil_shortages(plans) -> list:
++	"""Foil the close needs that its warehouse does not hold (unless negative stock is allowed)."""
++	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
++		return []
++	need = {}
++	for plan in plans:
++		if plan.get("foil") and plan.get("foil_warehouse"):
++			key = (plan.foil, plan.foil_warehouse)
++			need[key] = need.get(key, 0) + plan.allocated
++	problems = []
++	for (foil, warehouse), kg in need.items():
++		have = flt(frappe.db.get_value("Bin", {"item_code": foil, "warehouse": warehouse}, "actual_qty"))
++		if flt(kg, KG_PRECISION) > flt(have, KG_PRECISION):
++			problems.append(
++				_("The shift needs {0} kg of {1} from {2}; only {3} kg is there").format(
++					fmt(kg), foil, warehouse, fmt(have)
++				)
++			)
++	return problems
++
++
++# -- posting -------------------------------------------------------------------------------
++
++
++def post_shift_run(name: str) -> str:
++	"""Post a Closed (or interrupted Posting) run, item by item and step by step; its status after.
++
++	A deadlock or lock timeout runs the step again (RETRIES times in all), then fails the run; any
++	other error fails the run with the reason, keeping what earlier steps made. Cartons stay
++	Awaiting Shift Close until their item's Manufacture entry exists."""
++	last = None
++	for _attempt in range(RETRIES):
++		try:
++			return post_steps(name)
++		except Exception as error:
++			if not is_retryable(error):
++				raise
++			rollback_transaction()
++			frappe.local.message_log = []
++			last = error
++	return fail(
++		name, _("Another process was busy with this shift run ({0}): Repost it").format(error_text(last))
++	)
++
++
++def post_steps(name: str) -> str:
++	settings = get_settings()
++	while True:
++		frappe.db.savepoint(STEP)
++		run, rows = lock_run(name)
++		if run.status not in (CLOSED, POSTING):
++			return run.status
++		if not posting_enabled(settings):
++			return fail(name, _("Stock posting is turned off in Pack Station Settings"))
++		if run.status == CLOSED:
++			frappe.db.set_value(RUN, name, {"status": POSTING, "error": None})
++			commit()
++			continue
++		step = next_step(rows)
++		if not step:
++			frappe.db.set_value(RUN, name, {"status": POSTED, "error": None})
++			commit()
++			return POSTED
++		row, field = step
++		try:
++			with run_as(settings.posting_user or "Administrator"):
++				plan, problems = item_plan(run, row, settings)
++				if problems:
++					frappe.throw("<br>".join(dict.fromkeys(problems)))
++				document = make_step(field, plan, row)
++		except Exception as error:
++			if is_retryable(error):
++				raise
++			frappe.db.rollback(save_point=STEP)
++			frappe.local.message_log = []
++			return fail(
++				name,
++				_("{0} for item {1} failed: {2}").format(STEP_LABELS[field], row.item, error_text(error)),
++			)
++		frappe.db.set_value("Shift Run Item", row.name, field, document, update_modified=False)
++		commit()
++
++
++def next_step(rows):
++	"""(item row, field of the next document) or None when every item is done."""
++	for row in rows:
++		if cint(row.cartons) <= 0:
++			continue
++		for field in STEPS:
++			if not row.get(field):
++				return row, field
++	return None
++
++
++def make_step(field, plan, row) -> str:
++	if field == "work_order":
++		return make_work_order(plan)
++	if field == "job_card":
++		return submit_job_card(plan, row.work_order)
++	if field == "material_transfer":
++		return make_transfer(plan, row.work_order)
++	return make_manufacture(plan, row.work_order)
++
++
++def fail(name: str, text: str) -> str:
++	frappe.db.set_value(RUN, name, {"status": FAILED, "error": text[: stock_posting.ERROR_LENGTH]})
++	commit()
++	return FAILED
++
++
++def make_work_order(plan) -> str:
++	"""A Work Order for what the cartons are worth, planned from the first carton; submitted, so
++	ERPNext makes its Job Card. set_work_order_operations is what gives it the operation."""
++	if plan.qty <= 0:
++		frappe.throw(_("The cartons of item {0} come to no quantity").format(plan.item))
++	order = frappe.new_doc("Work Order")
++	order.update(
++		{
++			"production_item": plan.item,
++			"bom_no": plan.bom,
++			"company": plan.company,
++			"qty": plan.qty,
++			"skip_transfer": 0,
++			"source_warehouse": plan.foil_warehouse,
++			"wip_warehouse": plan.wip_warehouse,
++			"fg_warehouse": plan.fg_warehouse,
++			"planned_start_date": min(log.from_time for log in plan.operators),
++		}
++	)
++	order.set_required_items()
++	order.set_work_order_operations()
++	for item in order.required_items:
++		item.source_warehouse = plan.foil_warehouse
++	order.insert()
++	order.submit()
++	return order.name
++
++
++def submit_job_card(plan, work_order: str) -> str:
++	"""The Work Order's Job Card with one time log per operator, submitted. The quantities add up
++	to the Work Order's: ERPNext refuses anything else."""
++	names = frappe.get_all(
++		"Job Card",
++		filters={"work_order": work_order, "docstatus": ["<", 2]},
++		pluck="name",
++		order_by="creation",
++	)
++	if len(names) != 1:
++		frappe.throw(_("Work Order {0} has {1} Job Cards; expected one").format(work_order, len(names)))
++	card = frappe.get_doc("Job Card", names[0])
++	if card.docstatus == 1:
++		return card.name
++	card.set("time_logs", [])
++	for log in plan.operators:
++		card.append(
++			"time_logs",
++			{
++				"employee": log.employee,
++				"from_time": log.from_time,
++				"to_time": log.to_time,
++				"completed_qty": log.qty,
++			},
++		)
++	card.remarks = plan.remarks
++	card.save()
++	card.submit()
++	return card.name
++
++
++def set_kg(row, kg):
++	row.uom = row.stock_uom
++	row.conversion_factor = 1
++	row.qty = kg
++	row.transfer_qty = kg
++
++
++def foil_row(entry, plan, rows):
++	if len(rows) != 1 or rows[0].item_code != plan.foil:
++		frappe.throw(
++			_("Stock Entry for Work Order {0} gives {1} raw material rows; expected one for {2}").format(
++				entry.work_order, len(rows), plan.foil
++			)
++		)
++	return rows[0]
++
++
++def make_transfer(plan, work_order: str) -> str:
++	"""Move the item's allocated foil kg from the foil warehouse to the Work Order's WIP warehouse."""
++	from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
++
++	entry = frappe.get_doc(make_stock_entry(work_order, "Material Transfer for Manufacture", plan.qty))
++	row = foil_row(entry, plan, list(entry.items))
++	set_kg(row, plan.allocated)
++	row.s_warehouse, row.t_warehouse = plan.foil_warehouse, plan.wip_warehouse
++	entry.remarks = plan.remarks
++	entry.insert()
++	entry.submit()
++	return entry.name
++
++
++def make_manufacture(plan, work_order: str) -> str:
++	"""One Manufacture entry: the allocated kg consumed from WIP, the finished goods received with
++	the carton codes as Serial Nos, and the scrap (allocated minus net kg) at zero rate. The
++	cartons become Posted with it."""
++	from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
++
++	ordered = flt(frappe.db.get_value("Work Order", work_order, "qty"), 6)
++	if ordered != flt(plan.qty, 6):
++		frappe.throw(
++			_("Work Order {0} is for {1}, but the cartons of item {2} now come to {3}").format(
++				work_order, fmt(ordered), plan.item, fmt(plan.qty)
++			)
++		)
++	entry = frappe.get_doc(make_stock_entry(work_order, "Manufacture", plan.qty))
++	raw = foil_row(entry, plan, [row for row in entry.items if row.s_warehouse and not row.is_finished_item])
++	set_kg(raw, plan.allocated)
++	raw.s_warehouse = plan.wip_warehouse
++	finished = finished_row(entry, plan.item)
++	if plan.serial:
++		# One Serial No per carton: ERPNext makes the Serial and Batch Bundle on submit.
++		finished.serial_no = "\n".join(plan.cartons)
++		finished.use_serial_batch_fields = 1
++	finished.allow_zero_valuation_rate = 0
++	if plan.scrap_kg > 0:
++		entry.append(
++			"items",
++			{
++				"item_code": plan.scrap_item,
++				"t_warehouse": plan.scrap_warehouse,
++				"qty": plan.scrap_kg,
++				"basic_rate": 0,
++				"allow_zero_valuation_rate": 1,
++				"secondary_item_type": "Scrap",
++			},
++		)
++	entry.remarks = plan.remarks
++	entry.insert()
++	if not flt(finished_row(entry, plan.item).basic_rate):
++		frappe.throw(
++			_("Finished good {0} would be valued at zero: its foil has no valuation rate").format(plan.item)
++		)
++	entry.submit()
++	frappe.db.set_value(
++		"Carton",
++		{"name": ["in", plan.cartons]},
++		{
++			"stock_status": POSTED,
++			"stock_entry": entry.name,
++			"stock_mode_used": SHIFT_CLOSE,
++			"stock_error": None,
++			"stock_posted_at": now_datetime(),
++			"work_order": work_order,
++			"warehouse": plan.fg_warehouse,
++			"company": entry.company,
++		},
++	)
++	return entry.name
++
++
++# -- whitelisted actions (see shift_run.close_shift_run and repost_shift_run) --------------------
++
++
++def close_action(name, input_kg, allocation=None) -> dict:
++	frappe.only_for(MANAGER_ROLES)
++	with explain_retry(RETRY_MESSAGES):
++		return close(name, input_kg, allocation)
++
++
++def repost_action(name) -> str:
++	frappe.only_for(MANAGER_ROLES)
++	with explain_retry(RETRY_MESSAGES):
++		return repost(name)
+diff --git a/ob_packstation/shift_run.py b/ob_packstation/shift_run.py
+index 77fd709..1f2fc81 100644
+--- a/ob_packstation/shift_run.py
++++ b/ob_packstation/shift_run.py
+@@ -441,8 +441,29 @@ def release_shift_held_cartons(station: str | None = None) -> dict:
+ 			frappe.local.message_log = []
+ 			record(code, {"stock_status": HELD, "stock_error": error_text(error)})
+ 			still_held += 1
+ 			continue
+ 		record(code, values)
+ 		carton.add_comment("Info", _("Assigned to shift run {0} by {1}").format(values["shift_run"], frappe.session.user))
+ 		released += 1
+ 	return {"released": released, "skipped": skipped, "still_held": still_held}
++
++
++# -- close (see ob_packstation.shift_close) ------------------------------------------------------
++
++
++@frappe.whitelist(methods=["POST"])
++def close_shift_run(name: str, input_kg: float, allocation: str | dict | None = None) -> dict:
++	"""Close an Open run with the shift's input kg of foil (Pack Station Manager) and queue its
++	posting; allocation ({item: kg} or its JSON) splits the input over the items, by default in
++	proportion to their output kg. {"name", "status": "Closed", "allocation"}."""
++	from ob_packstation.shift_close import close_action
++
++	return close_action(name, input_kg, allocation)
++
++
++@frappe.whitelist(methods=["POST"])
++def repost_shift_run(name: str) -> str:
++	"""Post a Failed run again (Pack Station Manager); it resumes where it stopped."""
++	from ob_packstation.shift_close import repost_action
++
++	return repost_action(name)
+diff --git a/ob_packstation/tests/test_shift_close.py b/ob_packstation/tests/test_shift_close.py
+new file mode 100644
+index 0000000..74bae1e
+--- /dev/null
++++ b/ob_packstation/tests/test_shift_close.py
+@@ -0,0 +1,716 @@
++import json
++from unittest.mock import patch
++
++import frappe
++from frappe.tests import IntegrationTestCase
++from frappe.utils import flt, get_datetime
++
++from ob_packstation import shift_close
++from ob_packstation.shift_close import StaleShiftRun, allocate, lock_run, post_shift_run
++from ob_packstation.shift_run import balance, close_shift_run, repost_shift_run
++from ob_packstation.tests.test_shift_run import SHIFT_CLOSE, ShiftRunFixtures
++from ob_packstation.tests.test_stock_posting_wo import WorkOrderFixtures
++
++OPERATION = "Weigh and Pack"
++AWAITING = "Awaiting Shift Close"
++JOB = "ob_packstation.shift_close.post_shift_run"
++
++
++class ShiftCloseFixtures(ShiftRunFixtures, WorkOrderFixtures):
++	"""A line, shifts, foil in Kg in the foil warehouse, a BOM with Weigh and Pack on the line for the
++	serial item, two operators with Employees, and the shift warehouses in Pack Station Settings.
++	Everything is rolled back; the posting job's commits are replaced by nothing (see post)."""
++
++	def setUp(self):
++		super().setUp()
++		self.set_single("Manufacturing Settings", disable_capacity_planning=0)
++		if not frappe.db.exists("Operation", OPERATION):
++			frappe.get_doc({"doctype": "Operation", "name": OPERATION}).insert()
++		self.foil = self.make_item("PSP-FOIL", rate=200, stock_uom="Kg")
++		self.receive_stock(self.foil, self.stores, 5000, rate=200)
++		self.scrap = self.make_item("PSP-SCRAP", stock_uom="Kg")
++		self.shift_bom = self.make_shift_bom(self.item, foil_qty=1.15)
++		self.employees = [self.make_employee(f"PSP Op {n}") for n in (1, 2)]
++		self.operators = [self.make_operator(f"SC-OP-{n}") for n in (1, 2)]
++		for operator, employee in zip(self.operators, self.employees, strict=True):
++			frappe.db.set_value("Pack Operator", operator, "employee", employee)
++		self.enable(
++			default_mode=SHIFT_CLOSE,
++			foil_warehouse=self.stores,
++			wip_warehouse=self.wip,
++			fg_warehouse=self.fg,
++			scrap_item=self.scrap,
++		)
++
++	# -- fixtures ---------------------------------------------------------------
++
++	def make_employee(self, name):
++		return (
++			frappe.get_doc(
++				{
++					"doctype": "Employee",
++					"first_name": name,
++					"gender": "Male",
++					"date_of_birth": "1990-01-01",
++					"date_of_joining": "2020-01-01",
++					"company": self.company,
++					"status": "Active",
++				}
++			)
++			.insert()
++			.name
++		)
++
++	def make_shift_bom(self, item, foil_qty, operation=OPERATION, workstation=None, raw=None):
++		bom = frappe.get_doc(
++			{
++				"doctype": "BOM",
++				"item": item,
++				"company": self.company,
++				"currency": frappe.db.get_value("Company", self.company, "default_currency"),
++				"quantity": 1,
++				"is_active": 1,
++				"is_default": 1,
++				"items": raw or [{"item_code": self.foil, "qty": foil_qty, "rate": 200}],
++			}
++		)
++		if operation:
++			bom.with_operations = 1
++			bom.append(
++				"operations",
++				{"operation": operation, "workstation": workstation or self.line, "time_in_mins": 1},
++			)
++		bom.insert()
++		bom.submit()
++		return bom.name
++
++	def carton_at(self, closed_at, operator=None, item=None, kg_per_pack=0.5, packs=2):
++		grams = int(kg_per_pack * 1000)
++		code, _calls = self.receive_at(
++			closed_at,
++			item=item or self.item,
++			operator_id=operator or self.operators[0],
++			pack_count=packs,
++			qty=packs * 24,
++			total_weight_grams=grams * packs,
++			target_weight_grams=grams,
++			packs=[{"sequence": n + 1, "weight_grams": grams} for n in range(packs)],
++		)
++		return code
++
++	def run_name(self, code):
++		return self.carton(code).shift_run
++
++	def close(self, run, input_kg, allocation=None):
++		"""Close as the supervisor would; the queued job is captured, not run."""
++		callbacks = []
++		with patch("ob_packstation.stock_posting.after_commit", side_effect=callbacks.append):
++			reply = close_shift_run(run, input_kg, allocation)
++		self.assertEqual(len(callbacks), 1)
++		with patch("frappe.enqueue") as enqueue:
++			callbacks[0]()
++		self.assertEqual(enqueue.call_args.args[0], JOB)
++		self.assertEqual(enqueue.call_args.kwargs["name"], run)
++		return reply
++
++	def post(self, run):
++		"""Run the posting job inside the test transaction: commits do nothing and a full rollback
++		goes back to the step's savepoint instead."""
++		with (
++			patch("ob_packstation.shift_close.commit"),
++			patch(
++				"ob_packstation.shift_close.rollback_transaction",
++				side_effect=lambda: frappe.db.rollback(save_point=shift_close.STEP),
++			),
++		):
++			return post_shift_run(run)
++
++	def close_and_post(self, run, input_kg, allocation=None):
++		self.close(run, input_kg, allocation)
++		return self.post(run)
++
++	def run_doc(self, run):
++		return frappe.get_doc("Shift Run", run)
++
++	def row_of(self, run, item=None):
++		rows = [row for row in self.run_doc(run).items if row.item == (item or self.item)]
++		self.assertEqual(len(rows), 1)
++		return rows[0]
++
++	def bin_qty(self, item, warehouse):
++		return flt(frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty"))
++
++	def documents(self, item=None):
++		"""Every Work Order, Job Card and Stock Entry made for the item (not cancelled)."""
++		item = item or self.item
++		orders = frappe.get_all(
++			"Work Order", filters={"production_item": item, "docstatus": ["<", 2]}, pluck="name"
++		)
++		return {
++			"work_orders": orders,
++			"job_cards": frappe.get_all(
++				"Job Card",
++				filters={"work_order": ["in", orders or [""]], "docstatus": ["<", 2]},
++				pluck="name",
++			),
++			"transfers": frappe.get_all(
++				"Stock Entry",
++				filters={
++					"work_order": ["in", orders or [""]],
++					"purpose": "Material Transfer for Manufacture",
++					"docstatus": ["<", 2],
++				},
++				pluck="name",
++			),
++			"manufactures": frappe.get_all(
++				"Stock Entry",
++				filters={
++					"work_order": ["in", orders or [""]],
++					"purpose": "Manufacture",
++					"docstatus": ["<", 2],
++				},
++				pluck="name",
++			),
++		}
++
++	def assert_nothing_created(self, run, item=None):
++		self.assertEqual(
++			self.documents(item), {"work_orders": [], "job_cards": [], "transfers": [], "manufactures": []}
++		)
++		self.assertEqual(frappe.db.get_value("Shift Run", run, "status"), "Open")
++
++	def two_operator_run(self):
++		"""Four 1 kg cartons: operator 1 at 08:00 and 08:30, operator 2 at 08:10 and 09:00 (overlapping)."""
++		first, second = self.operators
++		codes = [
++			self.carton_at("2026-12-09 08:00:00", first),
++			self.carton_at("2026-12-09 08:10:00", second),
++			self.carton_at("2026-12-09 08:30:00", first),
++			self.carton_at("2026-12-09 09:00:00", second),
++		]
++		return self.run_name(codes[0]), codes
++
++
++class TestAllocation(IntegrationTestCase):
++	def test_default_split_is_proportional_and_sums_exactly(self):
++		self.assertEqual(allocate(4.6, {"A": 3.0, "B": 1.0}), {"A": 3.45, "B": 1.15})
++
++	def test_the_rounding_remainder_goes_to_the_largest_item(self):
++		shares = allocate(2, {"A": 1.0, "B": 1.0, "C": 1.0001})
++		self.assertEqual(shares, {"A": 0.667, "B": 0.667, "C": 0.666})
++		self.assertAlmostEqual(sum(shares.values()), 2, places=9)
++
++	def test_a_given_split_must_add_up_to_the_input(self):
++		kg = {"A": 3.0, "B": 1.0}
++		self.assertEqual(allocate(5, kg, json.dumps({"A": 3.5, "B": 1.5})), {"A": 3.5, "B": 1.5})
++		self.assertEqual(allocate(5, kg, {"A": "4", "B": 1}), {"A": 4.0, "B": 1.0})
++		with self.assertRaisesRegex(frappe.ValidationError, "adds up to 4.9 kg, not the input 5 kg"):
++			allocate(5, kg, {"A": 3.5, "B": 1.4})
++		with self.assertRaisesRegex(frappe.ValidationError, "C is not in this shift run"):
++			allocate(5, kg, {"A": 3.5, "B": 1.0, "C": 0.5})
++		with self.assertRaisesRegex(frappe.ValidationError, "no input kg for B"):
++			allocate(5, kg, {"A": 5})
++		with self.assertRaisesRegex(frappe.ValidationError, "B must be more than 0"):
++			allocate(5, kg, {"A": 5, "B": 0})
++		with self.assertRaisesRegex(frappe.ValidationError, "not a valid allocation"):
++			allocate(5, kg, "[1, 2]")
++
++	def test_the_spec_example(self):
++		self.assertEqual(allocate(1150, {"A": 1000}), {"A": 1150})
++		values = balance(1150, {"A": 1000})
++		self.assertEqual((values["io_ratio"], values["scrap_kg"]), (1.15, 150))
++
++
++class TestShiftClose(ShiftCloseFixtures, IntegrationTestCase):
++	# -- the happy path ------------------------------------------------------------------
++
++	def test_close_posts_work_order_job_card_transfer_and_one_manufacture_with_scrap(self):
++		run, codes = self.two_operator_run()
++		stores_before = self.bin_qty(self.foil, self.stores)
++		reply = self.close(run, 4.6)
++		self.assertEqual(reply["status"], "Closed")
++		self.assertEqual(reply["allocation"], {self.item: 4.6})
++		self.assertEqual(self.run_doc(run).status, "Closed")
++		self.assertEqual(self.post(run), "Posted")
++
++		doc = self.run_doc(run)
++		self.assertEqual((doc.status, doc.error), ("Posted", None))
++		self.assertEqual((doc.input_kg, doc.output_kg, doc.scrap_kg, doc.io_ratio), (4.6, 4.0, 0.6, 1.15))
++		row = self.row_of(run)
++		self.assertEqual(row.input_kg_allocated, 4.6)
++		made = self.documents()
++		self.assertEqual(made["work_orders"], [row.work_order])
++		self.assertEqual(made["job_cards"], [row.job_card])
++		self.assertEqual(made["transfers"], [row.material_transfer])
++		self.assertEqual(made["manufactures"], [row.stock_entry])
++
++		order = frappe.get_doc("Work Order", row.work_order)
++		self.assertEqual((order.docstatus, order.status), (1, "Completed"))
++		# Carton basis: one stock unit per carton, as the per-carton engine posts it.
++		self.assertEqual((order.qty, order.produced_qty), (4, 4))
++		self.assertEqual(order.bom_no, self.shift_bom)
++		self.assertEqual(get_datetime(order.planned_start_date), get_datetime("2026-12-09 08:00:00"))
++		self.assertEqual(
++			(order.source_warehouse, order.wip_warehouse, order.fg_warehouse),
++			(self.stores, self.wip, self.fg),
++		)
++
++		card = frappe.get_doc("Job Card", row.job_card)
++		self.assertEqual((card.docstatus, card.status, card.workstation), (1, "Completed", self.line))
++		logs = sorted(
++			(log.employee, str(log.from_time), str(log.to_time), log.completed_qty) for log in card.time_logs
++		)
++		self.assertEqual(
++			logs,
++			sorted(
++				[
++					(self.employees[0], "2026-12-09 08:00:00", "2026-12-09 08:30:00", 2),
++					(self.employees[1], "2026-12-09 08:10:00", "2026-12-09 09:00:00", 2),
++				]
++			),
++		)
++
++		transfer = frappe.get_doc("Stock Entry", row.material_transfer)
++		self.assertEqual(transfer.docstatus, 1)
++		self.assertEqual(
++			[(r.item_code, r.transfer_qty, r.s_warehouse, r.t_warehouse) for r in transfer.items],
++			[(self.foil, 4.6, self.stores, self.wip)],
++		)
++
++		entry = frappe.get_doc("Stock Entry", row.stock_entry)
++		self.assertEqual((entry.purpose, entry.docstatus, entry.work_order), ("Manufacture", 1, order.name))
++		self.assertIn(run, entry.remarks)
++		raw = [r for r in entry.items if r.s_warehouse]
++		self.assertEqual(
++			[(r.item_code, r.transfer_qty, r.s_warehouse) for r in raw], [(self.foil, 4.6, self.wip)]
++		)
++		finished = [r for r in entry.items if r.is_finished_item]
++		self.assertEqual(len(finished), 1)
++		self.assertEqual(
++			(finished[0].item_code, finished[0].transfer_qty, finished[0].t_warehouse),
++			(self.item, 4, self.fg),
++		)
++		self.assertGreater(finished[0].basic_rate, 0)
++		scrap = [r for r in entry.items if r.get("secondary_item_type") == "Scrap"]
++		self.assertEqual(len(scrap), 1)
++		self.assertEqual(
++			(scrap[0].item_code, scrap[0].transfer_qty, scrap[0].basic_rate), (self.scrap, 0.6, 0)
++		)
++		self.assertEqual(scrap[0].t_warehouse, self.fg)  # no scrap warehouse set: the FG warehouse
++		self.assertTrue(scrap[0].allow_zero_valuation_rate)
++
++		# Foil: 4.6 kg left the foil warehouse; none is left in WIP.
++		self.assertAlmostEqual(stores_before - self.bin_qty(self.foil, self.stores), 4.6)
++		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
++		self.assertEqual(self.bin_qty(self.item, self.fg), 4)
++		self.assertAlmostEqual(self.bin_qty(self.scrap, self.fg), 0.6)
++		for code in codes:
++			carton = self.carton(code)
++			self.assertEqual(
++				(carton.stock_status, carton.stock_entry, carton.stock_mode_used, carton.work_order),
++				("Posted", entry.name, SHIFT_CLOSE, order.name),
++			)
++			self.assertEqual((carton.warehouse, carton.company), (self.fg, self.company))
++			self.assertTrue(carton.stock_posted_at)
++			serial = frappe.get_doc("Serial No", code)
++			self.assertEqual((serial.item_code, serial.warehouse), (self.item, self.fg))
++
++	def test_the_spec_example_1150_in_1000_out(self):
++		run = self.run_name(self.carton_at("2026-12-09 08:00:00", kg_per_pack=250))
++		self.carton_at("2026-12-09 08:30:00", self.operators[1], kg_per_pack=250)
++		self.assertEqual(self.close_and_post(run, 1150), "Posted")
++		doc = self.run_doc(run)
++		self.assertEqual(
++			(doc.output_kg, doc.scrap_kg, doc.io_ratio, doc.standard_ratio), (1000, 150, 1.15, 1.15)
++		)
++		self.assertEqual((doc.variance_kg, doc.variance_pct), (0, 0))
++		entry = frappe.get_doc("Stock Entry", self.row_of(run).stock_entry)
++		scrap = [r for r in entry.items if r.get("secondary_item_type") == "Scrap"]
++		self.assertEqual([r.transfer_qty for r in scrap], [150])
++
++	def test_the_scrap_warehouse_from_the_settings_is_used(self):
++		settings = frappe.get_doc("Pack Station Settings")
++		settings.scrap_warehouse = self.stores
++		settings.save()
++		run, _codes = self.two_operator_run()
++		self.assertEqual(self.close_and_post(run, 5), "Posted")
++		entry = frappe.get_doc("Stock Entry", self.row_of(run).stock_entry)
++		scrap = [r for r in entry.items if r.get("secondary_item_type") == "Scrap"]
++		self.assertEqual([(r.transfer_qty, r.t_warehouse) for r in scrap], [(1, self.stores)])
++
++	def test_no_scrap_row_when_the_input_equals_the_output(self):
++		run, _codes = self.two_operator_run()
++		self.assertEqual(self.close_and_post(run, 4), "Posted")
++		entry = frappe.get_doc("Stock Entry", self.row_of(run).stock_entry)
++		self.assertEqual([r for r in entry.items if r.get("secondary_item_type") == "Scrap"], [])
++
++	def test_two_items_with_a_given_allocation(self):
++		other = self.make_item("PSP-SERIAL-2", serial=1, rate=10)
++		self.add_row(other)
++		self.make_shift_bom(other, foil_qty=1.15)
++		first, second = self.operators
++		run = self.run_name(self.carton_at("2026-12-09 07:00:00", first))
++		self.carton_at("2026-12-09 07:30:00", second)
++		self.carton_at("2026-12-09 10:00:00", first, item=other)
++		reply = self.close(run, 3.5, json.dumps({self.item: 2.2, other: 1.3}))
++		self.assertEqual(reply["allocation"], {self.item: 2.2, other: 1.3})
++		self.assertEqual(self.post(run), "Posted")
++		for item, kg, qty in ((self.item, 2.2, 2), (other, 1.3, 1)):
++			row = self.row_of(run, item)
++			self.assertEqual(row.input_kg_allocated, kg)
++			self.assertEqual(frappe.db.get_value("Work Order", row.work_order, "produced_qty"), qty)
++			transfer = frappe.get_doc("Stock Entry", row.material_transfer)
++			self.assertEqual([r.transfer_qty for r in transfer.items], [kg])
++			card = frappe.get_doc("Job Card", row.job_card)
++			self.assertEqual(sum(log.completed_qty for log in card.time_logs), qty)
++		# Operator 2 packed only the first item: no time log on the second item's Job Card.
++		card = frappe.get_doc("Job Card", self.row_of(run, other).job_card)
++		self.assertEqual([log.employee for log in card.time_logs], [self.employees[0]])
++		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
++
++	def test_two_items_by_default_split_the_input_by_output_weight(self):
++		other = self.make_item("PSP-SERIAL-2", serial=1, rate=10)
++		self.add_row(other)
++		self.make_shift_bom(other, foil_qty=1.15)
++		run = self.run_name(self.carton_at("2026-12-09 07:00:00"))
++		self.carton_at("2026-12-09 07:10:00")
++		self.carton_at("2026-12-09 07:20:00")
++		self.carton_at("2026-12-09 10:00:00", item=other)
++		reply = self.close(run, 4.601)
++		# 3 kg and 1 kg of output: 3.451 (3.45075 rounded) and 1.150 (1.15025): the remainder 0 kg.
++		self.assertEqual(reply["allocation"], {self.item: 3.451, other: 1.15})
++		self.assertEqual(self.post(run), "Posted")
++		self.assertEqual(
++			self.row_of(run).input_kg_allocated + self.row_of(run, other).input_kg_allocated, 4.601
++		)
++
++	def test_quantities_follow_the_stock_basis_of_the_item(self):
++		"""A Pack basis item: the Work Order and the Job Card count packs in stock UOM (24 Nos a
++		pack), the quantity the per-carton engine would post for the same cartons; no serial numbers."""
++		item = self.make_item("PSP-PACK-SC", rate=2, conversions=[("Pack", 24)])
++		self.add_row(item, stock_basis="Pack")
++		self.make_shift_bom(item, foil_qty=0.02)
++		run = self.run_name(self.carton_at("2026-12-09 07:00:00", item=item))
++		self.carton_at("2026-12-09 07:30:00", self.operators[1], item=item)
++		self.assertEqual(self.close_and_post(run, 2.3), "Posted")
++		row = self.row_of(run, item)
++		self.assertEqual(frappe.db.get_value("Work Order", row.work_order, "qty"), 96)
++		card = frappe.get_doc("Job Card", row.job_card)
++		self.assertEqual(sorted(log.completed_qty for log in card.time_logs), [48, 48])
++		finished = [r for r in frappe.get_doc("Stock Entry", row.stock_entry).items if r.is_finished_item]
++		self.assertEqual((finished[0].transfer_qty, finished[0].serial_no), (96, None))
++
++	def test_the_job_is_run_as_the_posting_user(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		self.post(run)
++		row = self.row_of(run)
++		for doctype, name in (
++			("Work Order", row.work_order),
++			("Job Card", row.job_card),
++			("Stock Entry", row.material_transfer),
++			("Stock Entry", row.stock_entry),
++		):
++			self.assertEqual(frappe.db.get_value(doctype, name, "owner"), "Administrator")
++		self.assertEqual(frappe.session.user, "Administrator")
++
++	def test_a_supervisor_closes(self):
++		run, _codes = self.two_operator_run()
++		manager = self.as_manager()
++		frappe.set_user(manager)
++		self.assertEqual(self.close(run, 4.6)["status"], "Closed")
++
++	# -- refusals: nothing is created ------------------------------------------------------
++
++	def assert_refused(self, run, message, input_kg=4.6, allocation=None):
++		with patch("ob_packstation.stock_posting.after_commit") as queued:
++			with self.assertRaisesRegex(frappe.ValidationError, message):
++				close_shift_run(run, input_kg, allocation)
++		queued.assert_not_called()
++		self.assert_nothing_created(run)
++		self.assertFalse(frappe.db.get_value("Shift Run", run, "input_kg"))
++
++	def test_zero_or_negative_input_is_refused(self):
++		run, _codes = self.two_operator_run()
++		self.assert_refused(run, "Enter the input kg", input_kg=0)
++		self.assert_refused(run, "Enter the input kg", input_kg=-3)
++
++	def test_input_below_the_output_is_refused(self):
++		run, _codes = self.two_operator_run()
++		self.assert_refused(
++			run, "Input 3.9 kg is less than the output 4 kg: scrap cannot be negative", input_kg=3.9
++		)
++
++	def test_an_operator_without_an_employee_is_refused_by_name(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Pack Operator", self.operators[1], "employee", None)
++		self.assert_refused(run, f"Operator {self.operators[1]} has no Employee")
++
++	def test_a_carton_without_an_operator_is_refused(self):
++		run = self.run_name(self.carton_at("2026-12-09 07:00:00"))
++		code = self.carton_at("2026-12-09 07:10:00")
++		frappe.db.set_value("Carton", code, "operator", None)
++		self.assert_refused(run, f"1 carton of item {self.item} has no operator")
++
++	def test_an_item_without_a_bom_carrying_the_operation_is_refused(self):
++		run, _codes = self.two_operator_run()
++		bom = self.make_shift_bom(self.item, foil_qty=1.15, operation=None)
++		self.assert_refused(
++			run, f"BOM {bom} of item {self.item} needs the operation {OPERATION} on workstation {self.line}"
++		)
++
++	def test_a_bom_operation_on_another_workstation_is_refused(self):
++		run, _codes = self.two_operator_run()
++		self.make_shift_bom(self.item, foil_qty=1.15, workstation=self.make_line("PSP Line 2"))
++		self.assert_refused(run, f"needs the operation {OPERATION} on workstation {self.line}")
++
++	def test_an_item_without_a_bom_is_refused(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("BOM", {"item": self.item}, "is_default", 0)
++		frappe.db.set_value("Item", self.item, "default_bom", None)
++		self.assert_refused(run, f"Item {self.item} has no default BOM")
++
++	def test_a_station_without_a_line_is_refused(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Pack Station", self.station, "workstation", None)
++		self.assert_refused(run, "Station PSP1 has no line")
++
++	def test_a_run_without_a_line_is_refused(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Shift Run", run, "line", None)
++		self.assert_refused(run, f"Shift Run {run} has no line")
++
++	def test_an_item_that_is_not_a_stock_item_is_refused(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Item", self.item, "is_stock_item", 0)
++		self.assert_refused(run, f"Item {self.item} is not a stock item")
++
++	def test_a_carton_item_without_serial_numbers_is_refused(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Item", self.item, "has_serial_no", 0)
++		self.assert_refused(run, f"Item {self.item} has no serial numbers")
++
++	def test_not_enough_foil_is_refused(self):
++		run, _codes = self.two_operator_run()
++		self.assert_refused(run, f"needs 5100 kg of {self.foil} from {self.stores}", input_kg=5100)
++
++	def test_every_problem_is_named_at_once(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_value("Pack Operator", self.operators[0], "employee", None)
++		frappe.db.set_value("Pack Operator", self.operators[1], "employee", None)
++		with self.assertRaises(frappe.ValidationError) as raised:
++			close_shift_run(run, 4.6)
++		for operator in self.operators:
++			self.assertIn(f"Operator {operator} has no Employee", str(raised.exception))
++		self.assert_nothing_created(run)
++
++	def test_a_wrong_allocation_is_refused(self):
++		run, _codes = self.two_operator_run()
++		self.assert_refused(
++			run, "adds up to 4 kg, not the input 4.6 kg", allocation=json.dumps({self.item: 4})
++		)
++
++	def test_posting_off_refuses_the_close(self):
++		run, _codes = self.two_operator_run()
++		frappe.db.set_single_value("Pack Station Settings", "enable_stock_posting", 0)
++		self.assert_refused(run, "Stock posting is turned off")
++
++	def test_only_managers_close(self):
++		run, _codes = self.two_operator_run()
++		frappe.set_user(self.user)
++		with self.assertRaises(frappe.PermissionError):
++			close_shift_run(run, 4.6)
++		with self.assertRaises(frappe.PermissionError):
++			repost_shift_run(run)
++		frappe.set_user("Administrator")
++		self.assert_nothing_created(run)
++
++	# -- the status machine, double presses, retries -------------------------------------------
++
++	def test_close_pressed_twice_is_refused_and_posts_once(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		with self.assertRaisesRegex(
++			frappe.ValidationError, f"Shift Run {run} is Closed: only an Open run can be closed"
++		):
++			close_shift_run(run, 4.6)
++		self.assertEqual(self.post(run), "Posted")
++		with self.assertRaisesRegex(frappe.ValidationError, "is Posted"):
++			close_shift_run(run, 4.6)
++		# The job running again (a duplicate queue entry) changes nothing.
++		self.assertEqual(self.post(run), "Posted")
++		made = self.documents()
++		self.assertEqual([len(names) for names in made.values()], [1, 1, 1, 1])
++
++	def test_an_open_run_is_not_posted_by_the_job(self):
++		run, _codes = self.two_operator_run()
++		self.assertEqual(self.post(run), "Open")
++		self.assert_nothing_created(run)
++
++	def test_a_failure_after_the_transfer_fails_the_run_and_repost_resumes(self):
++		run, codes = self.two_operator_run()
++		self.close(run, 4.6)
++		with patch(
++			"ob_packstation.shift_close.make_manufacture", side_effect=frappe.ValidationError("Press jammed")
++		):
++			self.assertEqual(self.post(run), "Failed")
++		doc = self.run_doc(run)
++		self.assertEqual(doc.status, "Failed")
++		self.assertIn("Press jammed", doc.error)
++		self.assertIn(self.item, doc.error)
++		row = self.row_of(run)
++		self.assertTrue(row.work_order and row.job_card and row.material_transfer)
++		self.assertFalse(row.stock_entry)
++		for code in codes:
++			self.assertEqual(
++				(self.carton(code).stock_status, self.carton(code).stock_entry), (AWAITING, None)
++			)
++		self.assertEqual(self.bin_qty(self.foil, self.wip), 4.6)
++
++		callbacks = []
++		with patch("ob_packstation.stock_posting.after_commit", side_effect=callbacks.append):
++			self.assertEqual(repost_shift_run(run), "Closed")
++		self.assertEqual(len(callbacks), 1)
++		self.assertIsNone(frappe.db.get_value("Shift Run", run, "error"))
++		self.assertEqual(self.post(run), "Posted")
++		made = self.documents()
++		self.assertEqual(made["work_orders"], [row.work_order])
++		self.assertEqual(made["job_cards"], [row.job_card])
++		self.assertEqual(made["transfers"], [row.material_transfer])
++		self.assertEqual(len(made["manufactures"]), 1)
++		self.assertEqual(self.bin_qty(self.foil, self.wip), 0)
++		self.assertEqual(self.carton(codes[0]).stock_status, "Posted")
++
++	def test_a_failure_at_the_job_card_keeps_the_work_order(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		with patch("ob_packstation.shift_close.submit_job_card", side_effect=frappe.ValidationError("No")):
++			self.assertEqual(self.post(run), "Failed")
++		row = self.row_of(run)
++		self.assertTrue(row.work_order)
++		self.assertFalse(row.job_card or row.material_transfer or row.stock_entry)
++		repost_shift_run(run)
++		self.assertEqual(self.post(run), "Posted")
++		self.assertEqual(self.documents()["work_orders"], [row.work_order])
++
++	def test_repost_queues_a_stuck_posting_run_again_as_it_is(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		frappe.db.set_value("Shift Run", run, "status", "Posting")  # its worker stopped
++		with patch("ob_packstation.stock_posting.after_commit") as queued:
++			self.assertEqual(repost_shift_run(run), "Posting")
++		queued.assert_called_once()
++		self.assertEqual(self.post(run), "Posted")
++
++	def test_two_items_packed_at_the_same_time_meet_erpnexts_overlap_check(self):
++		"""Documents ERPNext's rule: two Job Cards on one workstation (production capacity 1) may not
++		overlap in time. The run fails with ERPNext's message and nothing is lost; with the line's
++		capacity raised to the number of stations it posts."""
++		other = self.make_item("PSP-SERIAL-2", serial=1, rate=10)
++		self.add_row(other)
++		self.make_shift_bom(other, foil_qty=1.15)
++		first, second = self.operators
++		run = self.run_name(self.carton_at("2026-12-09 07:00:00", first))
++		self.carton_at("2026-12-09 08:00:00", first)
++		late_item = self.carton_at("2026-12-09 07:30:00", second, item=other)
++		self.close(run, 3.45)
++		self.assertEqual(self.post(run), "Failed")
++		self.assertIn("overlapping", self.run_doc(run).error)
++		self.assertEqual(self.carton(late_item).stock_status, AWAITING)
++		frappe.db.set_value("Workstation", self.line, "production_capacity", 3)
++		frappe.clear_document_cache("Workstation", self.line)
++		repost_shift_run(run)
++		self.assertEqual(self.post(run), "Posted", self.run_doc(run).error)
++		self.assertEqual(self.carton(late_item).stock_status, "Posted")
++
++	def test_an_empty_allocation_means_the_default_split(self):
++		self.assertEqual(allocate(4.6, {"A": 3.0, "B": 1.0}, "{}"), {"A": 3.45, "B": 1.15})
++		self.assertEqual(allocate(4.6, {"A": 3.0, "B": 1.0}, ""), {"A": 3.45, "B": 1.15})
++
++	def test_repost_is_only_for_failed_or_stuck_closed_runs(self):
++		run, _codes = self.two_operator_run()
++		with self.assertRaisesRegex(frappe.ValidationError, "is Open"):
++			repost_shift_run(run)
++		self.close_and_post(run, 4.6)
++		with self.assertRaisesRegex(frappe.ValidationError, "is Posted"):
++			repost_shift_run(run)
++
++	def test_a_deadlock_is_retried_and_resumes(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		real = shift_close.make_manufacture
++		calls = []
++
++		def flaky(*args, **kwargs):
++			calls.append(1)
++			if len(calls) == 1:
++				raise frappe.QueryDeadlockError("1213")
++			return real(*args, **kwargs)
++
++		with patch("ob_packstation.shift_close.make_manufacture", side_effect=flaky):
++			self.assertEqual(self.post(run), "Posted")
++		self.assertEqual(len(calls), 2)
++		self.assertEqual([len(names) for names in self.documents().values()], [1, 1, 1, 1])
++
++	def test_a_lasting_lock_conflict_fails_the_run_for_a_repost(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		with patch(
++			"ob_packstation.shift_close.make_manufacture", side_effect=frappe.QueryTimeoutError("1205")
++		):
++			self.assertEqual(self.post(run), "Failed")
++		self.assertIn("busy", self.run_doc(run).error)
++		self.assertTrue(self.row_of(run).material_transfer)
++
++	def test_a_run_changed_since_the_snapshot_is_stale(self):
++		run, _codes = self.two_operator_run()
++		before = frappe.db.get_value("Shift Run", run, shift_close.RUN_STATE, as_dict=True)
++		frappe.db.set_value("Shift Run", run, "status", "Closed")
++		with patch("ob_packstation.shift_close.run_snapshot", return_value=before):
++			with self.assertRaises(StaleShiftRun) as raised:
++				lock_run(run)
++		self.assertTrue(shift_close.is_retryable(raised.exception))
++
++	def test_posting_turned_off_before_the_job_fails_the_run(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		frappe.db.set_single_value("Pack Station Settings", "enable_stock_posting", 0)
++		self.assertEqual(self.post(run), "Failed")
++		self.assertIn("Stock posting is turned off", self.run_doc(run).error)
++		self.assert_nothing_created_for_posting(run)
++
++	def assert_nothing_created_for_posting(self, run):
++		self.assertEqual([len(names) for names in self.documents().values()], [0, 0, 0, 0])
++
++	# -- the run and its cartons are fixed once closed ------------------------------------------
++
++	def test_a_carton_of_a_closed_run_cannot_be_voided(self):
++		run, codes = self.two_operator_run()
++		self.close(run, 4.6)
++		carton = self.carton(codes[0])
++		carton.status = "Voided"
++		with self.assertRaisesRegex(frappe.ValidationError, f"Shift Run {run}, which is Closed"):
++			carton.save()
++
++	def test_the_input_of_a_closed_run_cannot_be_edited(self):
++		run, _codes = self.two_operator_run()
++		self.close(run, 4.6)
++		doc = self.run_doc(run)
++		doc.input_kg = 9
++		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: its input kg"):
++			doc.save()
++		doc.reload()
++		doc.items[0].input_kg_allocated = 9
++		with self.assertRaisesRegex(frappe.ValidationError, "is Closed: its input kg"):
++			doc.save()
++
++	def test_a_late_carton_logs_time_inside_the_run_shift(self):
++		"""A carton closed in an earlier shift but attached late to this run: its time log starts
++		at this run's shift start, so it cannot overlap the earlier run's Job Card."""
++		run = self.run_name(self.carton_at("2026-12-09 15:00:00"))  # Evening run
++		late = self.carton_at("2026-12-09 15:30:00", self.operators[1])
++		frappe.db.set_value("Carton", late, "closed_at", "2026-12-09 13:00:00")  # closed in the Day shift
++		self.assertEqual(self.close_and_post(run, 2.3), "Posted")
++		card = frappe.get_doc("Job Card", self.row_of(run).job_card)
++		logs = {log.employee: (str(log.from_time), str(log.to_time)) for log in card.time_logs}
++		self.assertEqual(logs[self.employees[1]], ("2026-12-09 14:00:00", "2026-12-09 14:00:00"))
