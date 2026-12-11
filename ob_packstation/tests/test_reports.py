@@ -124,6 +124,25 @@ class TestPackStationReports(IntegrationTestCase):
 			frappe.db.set_value("Carton", carton.name, stock, update_modified=False)
 		return carton.name
 
+	def make_override_carton(self, **values):
+		if not frappe.db.exists("Pack Operator", "PSR-SUP1"):
+			frappe.get_doc(
+				{"doctype": "Pack Operator", "operator_id": "PSR-SUP1", "full_name": "Sup", "role": "Supervisor"}
+			).insert()
+		return self.make_carton(
+			**{
+				"gross_weight_grams": 1480,
+				"expected_gross_grams": 1350,
+				"packing_weight_grams": 350,
+				"box_tolerance_grams": 50,
+				"box_weighed": 1,
+				"box_override": 1,
+				"override_reason": "Different carton used",
+				"override_supervisor": "PSR-SUP1",
+				**values,
+			}
+		)
+
 	def make_user(self, email, *roles):
 		user = frappe.get_doc(
 			{"doctype": "User", "email": email, "first_name": "Reports", "send_welcome_email": 0}
@@ -258,6 +277,48 @@ class TestPackStationReports(IntegrationTestCase):
 		self.assertEqual(by_name[second]["qty"], 12)
 		self.assertEqual(by_name[second]["is_partial"], 1)
 		self.assertEqual(by_name[first]["qty"], 24)
+
+	def test_carton_register_shows_net_gross_and_the_override_flag(self):
+		weighed = self.make_carton(
+			gross_weight_grams=1362,
+			box_weighed=1,
+			packing_weight_grams=350,
+			box_tolerance_grams=50,
+			expected_gross_grams=1350,
+		)
+		overridden = self.make_override_carton()
+		older = self.make_carton()
+		rows, columns, _message = self.run_report("Carton Register", station=self.station)
+		by_name = {row["carton"]: row for row in rows}
+		labels = {column["fieldname"]: column["label"] for column in columns}
+		self.assertEqual(labels["total_weight_grams"], "Net (g)")
+		self.assertEqual(labels["gross_weight_grams"], "Gross (g)")
+		self.assertEqual(labels["box_weighed"], "Box Weighed")
+		self.assertEqual(labels["box_override"], "Box Override")
+		self.assertEqual(labels["override_reason"], "Override Reason")
+		self.assertEqual(labels["override_supervisor"], "Override By")
+		self.assertEqual(
+			(by_name[weighed]["total_weight_grams"], by_name[weighed]["gross_weight_grams"]), (1000, 1362)
+		)
+		self.assertEqual((by_name[weighed]["box_weighed"], by_name[weighed]["box_override"]), (1, 0))
+		self.assertEqual((by_name[overridden]["box_weighed"], by_name[overridden]["box_override"]), (1, 1))
+		self.assertEqual(by_name[overridden]["override_supervisor"], "PSR-SUP1")
+		self.assertEqual((by_name[older]["box_weighed"], by_name[older]["box_override"]), (0, 0))
+
+	def test_carton_register_lists_only_overridden_boxes_when_asked(self):
+		self.make_carton()
+		overridden = self.make_override_carton()
+		rows, _columns, _message = self.run_report("Carton Register", station=self.station, box_override=1)
+		self.assertEqual(self.names(rows), [overridden])
+		rows, _columns, _message = self.run_report("Carton Register", station=self.station, box_override=0)
+		self.assertEqual(len(rows), 2)
+
+	def test_carton_register_escapes_the_override_reason(self):
+		carton = self.make_override_carton()
+		frappe.db.set_value("Carton", carton, "override_reason", "<script>alert(1)</script>")
+		rows, _columns, _message = self.run_report("Carton Register", station=self.station, box_override=1)
+		self.assertNotIn("<script>", rows[0]["override_reason"])
+		self.assertIn("&lt;script&gt;", rows[0]["override_reason"])
 
 	def test_carton_register_respects_every_filter(self):
 		plain = self.make_carton()

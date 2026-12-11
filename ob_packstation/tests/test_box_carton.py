@@ -2,10 +2,12 @@ import json
 from pathlib import Path
 
 import frappe
+from frappe.desk.query_report import run as query_report_run
 from frappe.tests import IntegrationTestCase
 
 from ob_packstation.api import BOX_KEYS, lookup_carton, receive_carton
 from ob_packstation.tests.site_settings import use_default_settings
+from ob_packstation.tests.test_shift_close import ShiftCloseFixtures
 
 FIXTURES = Path(__file__).parent / "fixtures" / "box_contract"
 BOX_FIELDS = (
@@ -234,3 +236,39 @@ class TestBoxCarton(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		html = frappe.get_print("Carton", "BOX1-0002", print_format="Carton Label")
 		self.assertIn("1.00 kg", html)
+
+
+class TestNetWeightStaysNet(ShiftCloseFixtures, IntegrationTestCase):
+	"""The gross weight is the label's; productivity, the shift run and stock follow the net."""
+
+	BOX = {
+		"total_weight_grams": 10000,
+		"target_weight_grams": 5000,
+		"packs": [{"sequence": 1, "weight_grams": 5000}, {"sequence": 2, "weight_grams": 5000}],
+		"box_weighed": True,
+		"packing_weight_grams": 350,
+		"box_tolerance_grams": 50,
+		"expected_gross_grams": 10350,
+		"gross_weight_grams": 10480,
+		"box_override": False,
+	}
+
+	def test_net_weight_feeds_shift_run_productivity_and_material_balance_not_gross(self):
+		code = self.receive_at("2026-12-09 08:00:00", **self.BOX)[0]
+		self.assertEqual(frappe.db.get_value("Carton", code, "gross_weight_grams"), 10480)
+		run = self.run_doc(self.run_name(code))
+		self.assertEqual(self.row_of(run.name).net_kg, 10.0)
+		self.assertEqual(run.output_kg, 10.0)
+		result = query_report_run("Productivity by Station", filters={"from_date": "2026-12-08", "to_date": "2026-12-10"})
+		rows = [row for row in result["result"] if row["station"] == self.station]
+		self.assertEqual(rows[0]["net_kg"], 10.0)
+
+	def test_a_received_carton_posts_its_quantity_whatever_the_gross(self):
+		self.enable(default_mode="Receive Finished Goods")
+		plain = self.receive({**self.payload(), **self.BOX, "box_weighed": False, "gross_weight_grams": 10000})[0]
+		heavy = self.receive({**self.payload(), **self.BOX})[0]
+		quantities = [
+			frappe.get_doc("Stock Entry", self.carton(reply["carton_code"]).stock_entry).items[0].qty
+			for reply in (plain, heavy)
+		]
+		self.assertEqual(quantities, [1, 1])

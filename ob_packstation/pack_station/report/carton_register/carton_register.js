@@ -31,6 +31,7 @@ frappe.query_reports["Carton Register"] = {
 			fieldtype: "Select",
 			options: ["", "Pending", "Printed", "Skipped"],
 		},
+		{ fieldname: "box_override", label: __("Overridden boxes only"), fieldtype: "Check" },
 	],
 
 	onload(report) {
