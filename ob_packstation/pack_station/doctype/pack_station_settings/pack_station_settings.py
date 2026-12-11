@@ -3,7 +3,12 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
 
-from ob_packstation.shift_run import settings_shift_hint, validate_ratios, validate_shifts
+from ob_packstation.shift_run import (
+	settings_shift_hint,
+	validate_break_gap,
+	validate_ratios,
+	validate_shifts,
+)
 from ob_packstation.stock_posting import CARTON, RECEIVE, serial_batch_active, validate_station_items
 
 
@@ -20,6 +25,7 @@ class PackStationSettings(Document):
 			frappe.throw(_("Max Attempts must be at least 1"))
 		validate_shifts(self)
 		validate_ratios(self)
+		validate_break_gap(self)
 		if self.stock_rules_changed():
 			validate_station_items(self)
 

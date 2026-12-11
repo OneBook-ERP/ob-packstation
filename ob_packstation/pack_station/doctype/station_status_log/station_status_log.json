@@ -1,0 +1,81 @@
+{
+ "doctype": "DocType",
+ "name": "Station Status Log",
+ "module": "Pack Station",
+ "creation": "2026-12-11 12:00:00.000000",
+ "modified": "2026-12-11 12:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "in_create": 1,
+ "field_order": [
+  "station",
+  "status_kind",
+  "state",
+  "started_at",
+  "ended_at",
+  "duration_minutes"
+ ],
+ "fields": [
+  {
+   "fieldname": "station",
+   "fieldtype": "Link",
+   "label": "Station",
+   "options": "Pack Station",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status_kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "Online\nOffline\nScale\nPrinter",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Data",
+   "label": "State",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "For Scale and Printer: the state the station reported"
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "label": "Started At",
+   "reqd": 1,
+   "read_only": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "ended_at",
+   "fieldtype": "Datetime",
+   "label": "Ended At",
+   "read_only": 1,
+   "description": "Empty while the state still holds"
+  },
+  {
+   "fieldname": "duration_minutes",
+   "fieldtype": "Float",
+   "label": "Duration (minutes)",
+   "read_only": 1,
+   "precision": "2"
+  }
+ ],
+ "permissions": [
+  {"role": "System Manager", "read": 1, "report": 1, "export": 1},
+  {"role": "Pack Station Manager", "read": 1, "report": 1, "export": 1},
+  {"role": "Pack Station User", "read": 1, "report": 1}
+ ],
+ "sort_field": "started_at",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "hash"
+}

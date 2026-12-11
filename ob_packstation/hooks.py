@@ -289,6 +289,9 @@ doc_events = {
 
 scheduler_events = {
 	"cron": {
-		"*/5 * * * *": ["ob_packstation.stock_posting.sweep_pending"],
+		"*/5 * * * *": [
+			"ob_packstation.stock_posting.sweep_pending",
+			"ob_packstation.status_log.mark_offline_stations",
+		],
 	}
 }

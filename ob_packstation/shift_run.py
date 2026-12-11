@@ -30,6 +30,8 @@ from ob_packstation.stock_posting import (
 DAY_SECONDS = 24 * 3600
 DEFAULT_IO_RATIO = 1.15
 DEFAULT_SCRAP_ITEM = "Aluminium Scrap"
+DEFAULT_BREAK_GAP = 30
+BREAK_GAP_RANGE = (5, 240)
 
 
 def apply_defaults(settings):
@@ -38,6 +40,8 @@ def apply_defaults(settings):
 		settings.default_io_ratio = DEFAULT_IO_RATIO
 	if not settings.get("scrap_item"):
 		settings.scrap_item = DEFAULT_SCRAP_ITEM
+	if not settings.get("break_gap_minutes"):
+		settings.break_gap_minutes = DEFAULT_BREAK_GAP
 	return settings
 
 
@@ -111,6 +115,19 @@ def get_io_ratio(item: str) -> float:
 		if row.item == item:
 			return float(row.ratio)
 	return float(settings.default_io_ratio)
+
+
+def get_break_gap() -> int:
+	"""Minutes between two cartons above which the time is a break, not work (productivity reports)."""
+	return int(apply_defaults(get_settings()).break_gap_minutes)
+
+
+def validate_break_gap(settings):
+	"""An unset gap is the default (a site with older stored settings); a set one is 5 to 240 minutes."""
+	apply_defaults(settings)
+	low, high = BREAK_GAP_RANGE
+	if not low <= settings.break_gap_minutes <= high:
+		frappe.throw(_("Break Gap must be between {0} and {1} minutes").format(low, high))
 
 
 def get_scrap_item() -> str:

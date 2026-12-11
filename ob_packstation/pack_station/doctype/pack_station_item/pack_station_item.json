@@ -3,7 +3,7 @@
  "name": "Pack Station Item",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-10 09:00:00.000000",
+ "modified": "2026-12-11 12:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -18,7 +18,8 @@
   "production_mode",
   "stock_basis",
   "allow_zero_valuation_rate",
-  "enable_stock_tracking"
+  "enable_stock_tracking",
+  "target_pieces_per_hour"
  ],
  "fields": [
   {
@@ -91,6 +92,13 @@
    "fieldtype": "Button",
    "label": "Enable stock tracking",
    "description": "Make this item a stock item, with the carton codes as serial numbers when it posts by Carton (Pack Station Manager)"
+  },
+  {
+   "fieldname": "target_pieces_per_hour",
+   "fieldtype": "Float",
+   "label": "Target Pieces per Hour",
+   "non_negative": 1,
+   "description": "Empty: no target"
   }
  ],
  "permissions": [],

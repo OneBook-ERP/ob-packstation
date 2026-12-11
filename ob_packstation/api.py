@@ -5,7 +5,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
-from ob_packstation import credentials, shift_run, stock_posting
+from ob_packstation import credentials, shift_run, status_log, stock_posting
 
 LOOKUP_FIELDS = [
 	"name",
@@ -202,7 +202,11 @@ def get_station_config(
 			"software_version": software_version,
 		}
 	)
-	touch_station(station, changed_telemetry(station, telemetry))
+	changed = changed_telemetry(station, telemetry)
+	touch_station(station, changed)
+	for field, kind in (("scale_state", "Scale"), ("printer_state", "Printer")):
+		if field in changed:
+			status_log.record_state(station.name, kind, changed[field])
 	return {
 		"station_code": station.station_code,
 		**item_config(station),
@@ -255,6 +259,7 @@ def touch_station(station: frappe._dict, values: dict | None = None):
 		update_modified=False,
 	)
 	frappe.flags.commit = True
+	status_log.note_contact(station.name)
 
 
 def read_telemetry(values: dict) -> dict:

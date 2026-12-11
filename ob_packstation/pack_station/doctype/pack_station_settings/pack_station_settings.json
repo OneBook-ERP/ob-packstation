@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-10 15:00:00.000000",
+ "modified": "2026-12-11 12:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -21,6 +21,7 @@
   "max_attempts",
   "shift_section",
   "shifts",
+  "break_gap_minutes",
   "default_io_ratio",
   "item_standards",
   "scrap_item",
@@ -115,6 +116,13 @@
    "label": "Shifts",
    "options": "Pack Shift",
    "description": "A shift may cross midnight (22:00 to 06:00); its date is the day it started. Shifts must not overlap."
+  },
+  {
+   "fieldname": "break_gap_minutes",
+   "fieldtype": "Int",
+   "label": "Break Gap (minutes)",
+   "default": "30",
+   "description": "Productivity reports: a pause between two cartons longer than this (5 to 240) is a break and is not counted as working time"
   },
   {
    "fieldname": "default_io_ratio",

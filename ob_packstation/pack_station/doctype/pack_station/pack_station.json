@@ -3,7 +3,7 @@
  "name": "Pack Station",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-11 09:00:00.000000",
+ "modified": "2026-12-11 12:30:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -15,6 +15,12 @@
   "tolerance_grams",
   "packs_per_carton",
   "items_per_pack",
+  "output_section",
+  "target_pieces_per_hour",
+  "column_break_floor",
+  "floor_x",
+  "floor_y",
+  "floor_zone",
   "stock_section",
   "target_warehouse",
   "workstation",
@@ -178,6 +184,42 @@
    "fieldtype": "Check",
    "label": "Enabled",
    "default": "1"
+  },
+  {
+   "fieldname": "output_section",
+   "fieldtype": "Section Break",
+   "label": "Output and Floor"
+  },
+  {
+   "fieldname": "target_pieces_per_hour",
+   "fieldtype": "Float",
+   "label": "Target Pieces per Hour",
+   "non_negative": 1,
+   "description": "For the default item; the productivity reports compare the rate with it. Empty: no target"
+  },
+  {
+   "fieldname": "column_break_floor",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "floor_x",
+   "fieldtype": "Int",
+   "label": "Floor Column",
+   "non_negative": 1,
+   "description": "Position on the floor plan: grid cell, counted from 1. 0 means not placed: the station is listed below the plan"
+  },
+  {
+   "fieldname": "floor_y",
+   "fieldtype": "Int",
+   "label": "Floor Row",
+   "non_negative": 1,
+   "description": "Grid row, counted from 1. 0 means not placed"
+  },
+  {
+   "fieldname": "floor_zone",
+   "fieldtype": "Data",
+   "label": "Floor Zone",
+   "description": "For example Line 1"
   }
  ],
  "permissions": [
