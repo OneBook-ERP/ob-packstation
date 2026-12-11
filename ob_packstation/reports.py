@@ -2,7 +2,9 @@
 
 Queries are built with `frappe.qb` (values are parameters, never pasted into SQL). Carton queries
 apply the session user's permissions; dates are whole days in the site timezone, the timezone
-Frappe stores Datetime fields in; date ranges are bounded and results stop at ROW_LIMIT rows.
+Frappe stores Datetime fields in; date ranges are bounded and listed results stop at ROW_LIMIT
+rows. Views that add cartons up (productivity, floor plan) read up to AGGREGATE_LIMIT cartons,
+newest first, and say so when there were more.
 """
 
 import datetime
@@ -14,6 +16,7 @@ from frappe.utils import add_days, escape_html, get_datetime, getdate, now_datet
 REPORT_ROLES = ("Pack Station Manager", "Pack Station User", "System Manager")
 MAX_DAYS = 366
 ROW_LIMIT = 5000
+AGGREGATE_LIMIT = 200_000
 ONLINE_MINUTES = 5
 STOCK_STATUSES = ("Not Applicable", "Pending", "Draft", "Posted", "Failed", "Held", "Cancelled")
 EXCEPTION_STATUSES = ("Failed", "Held")
@@ -72,20 +75,32 @@ def equal_conditions(filters, mapping: dict) -> list:
 	return [[column, "=", filters[name]] for name, column in mapping.items() if filters.get(name)]
 
 
-def cartons(fields, conditions, order_by="closed_at desc") -> tuple[list, str | None]:
-	"""Cartons the session user may read, newest first, at most ROW_LIMIT, with a note if cut."""
+def cartons(fields, conditions, order_by="closed_at desc", limit=None) -> tuple[list, str | None]:
+	"""Cartons the session user may read, newest first, at most `limit` (ROW_LIMIT), with a note if cut."""
+	limit = limit or ROW_LIMIT
 	rows = frappe.qb.get_query(
 		"Carton",
 		fields=fields,
 		filters=conditions,
 		order_by=order_by,
-		limit=ROW_LIMIT + 1,
+		limit=limit + 1,
 		ignore_permissions=False,
 	).run(as_dict=True)
-	if len(rows) > ROW_LIMIT:
+	if len(rows) > limit:
 		message = _("Showing the first {0} cartons; narrow the filters to see the rest")
-		return rows[:ROW_LIMIT], message.format(ROW_LIMIT)
+		return rows[:limit], message.format(limit)
 	return rows, None
+
+
+def aggregate_cartons(fields, conditions) -> tuple[list, str | None]:
+	"""Cartons to add up: newest first, at most AGGREGATE_LIMIT, with a note when older ones were left out."""
+	limit = AGGREGATE_LIMIT
+	rows, truncated = cartons(fields, conditions, order_by="closed_at desc", limit=limit)
+	if truncated:
+		truncated = _(
+			"Only the newest {0} cartons are counted; older ones in the range are left out, so narrow the filters"
+		).format(limit)
+	return rows, truncated
 
 
 def online_since() -> datetime.datetime:

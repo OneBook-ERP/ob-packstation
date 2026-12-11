@@ -415,7 +415,7 @@ class TestBanners(DeskFixtures, IntegrationTestCase):
 		)
 
 	def test_a_late_carton_is_flagged_with_the_run_it_joined(self):
-		run, codes = self.two_operator_run()
+		run, _codes = self.two_operator_run()
 		self.close(run, 4.6)
 		late = self.carton_at("2026-12-09 09:30:00", self.operators[0])
 		doc = self.carton(late)

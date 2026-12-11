@@ -184,7 +184,8 @@ class TestPackOperators(IntegrationTestCase):
 		self.make_operator("OPT-NOPIN", pin=None)
 		set_badge(here, TEST_BADGE)
 		reply = self.as_station()
-		operators = {row["operator_id"]: row for row in reply["operators"]}
+		# only this test's operators: a dev site's own operators may be allowed everywhere too
+		operators = {row["operator_id"]: row for row in reply["operators"] if row["operator_id"].startswith("OPT-")}
 		self.assertEqual(set(operators), {everywhere, here})
 		for row in operators.values():
 			self.assertEqual(set(row), OPERATOR_KEYS)
@@ -200,8 +201,7 @@ class TestPackOperators(IntegrationTestCase):
 	def test_an_operator_with_only_a_badge_is_listed_without_a_pin(self):
 		operator = self.make_operator("OPT-BADGE", pin=None)
 		set_badge(operator, TEST_BADGE)
-		row = self.as_station()["operators"][0]
-		self.assertEqual(row["operator_id"], operator)
+		(row,) = [row for row in self.as_station()["operators"] if row["operator_id"] == operator]
 		self.assertIsNone(row["pin_hash"])
 
 	def test_operator_list_needs_a_station_user(self):

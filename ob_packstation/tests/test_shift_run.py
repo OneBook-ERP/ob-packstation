@@ -342,7 +342,7 @@ class TestShiftRunLateAndHeld(ShiftRunFixtures, IntegrationTestCase):
 class TestShiftRunMore(ShiftRunFixtures, IntegrationTestCase):
 	def test_a_resent_carton_is_not_counted_or_assigned_again(self):
 		payload = {**self.payload(), "closed_at": "2026-12-09 08:00:00"}
-		first, _ = self.receive(payload)
+		self.receive(payload)
 		run = self.carton(payload["carton_code"]).shift_run
 		again, _ = self.receive(payload)
 		self.assertFalse(again["created"])
@@ -503,8 +503,7 @@ class TestShiftRunDoctype(ShiftRunFixtures, IntegrationTestCase):
 			self.assertTrue(operator.has_field(field), field)
 
 	def test_permissions(self):
-		code, _ = self.receive_at("2026-12-09 08:00:00")
-		name = self.carton(code).shift_run
+		self.receive_at("2026-12-09 08:00:00")
 		roles = {perm.role: perm for perm in frappe.get_meta("Shift Run").permissions}
 		self.assertEqual(set(roles), {"System Manager", "Pack Station Manager", "Pack Station User"})
 		for role in ("System Manager", "Pack Station Manager"):

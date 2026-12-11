@@ -49,8 +49,8 @@ frappe.pages["floor-plan"].on_page_load = function (wrapper) {
 				esc(__("No station has a position on the floor yet. Open a Pack Station and set Floor X and Floor Y (counting from 1).")) + "</div>";
 		} else {
 			const columns = Math.max.apply(null, stations.map((row) => Number(row.x) || 1));
-			html += '<div class="floor-plan-grid" style="display:grid;gap:12px;padding:12px;grid-template-columns:repeat(' +
-				columns + ',minmax(170px,1fr))">' + stations.map(tile).join("") + "</div>";
+			html += '<div style="overflow-x:auto"><div class="floor-plan-grid" style="display:grid;gap:12px;padding:12px;grid-template-columns:repeat(' +
+				columns + ',minmax(170px,1fr))">' + stations.map(tile).join("") + "</div></div>";
 		}
 		if (unplaced.length) {
 			html += '<div style="padding:12px"><h5>' + esc(__("Unplaced stations")) + "</h5><ul>" +
@@ -58,6 +58,9 @@ frappe.pages["floor-plan"].on_page_load = function (wrapper) {
 					'<li><a class="floor-plan-unplaced" data-station="' + esc(row.code) + '" href="#">' + esc(row.code) +
 					"</a> (" + esc(__(row.state)) + ")</li>"
 				).join("") + "</ul></div>";
+		}
+		if (data && data.note) {
+			html += '<div class="text-warning" style="padding:0 12px 6px;font-size:0.85em">' + esc(data.note) + "</div>";
 		}
 		if (data && data.generated_at) {
 			html += '<div class="text-muted" style="padding:0 12px 12px;font-size:0.85em">' +

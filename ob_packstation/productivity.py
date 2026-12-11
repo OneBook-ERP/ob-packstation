@@ -1,21 +1,26 @@
 """Productivity by Station and by Operator: pieces per active hour against a target.
 
 Output is measured from closed Cartons (station, item, operator, qty, weight, closed_at). Active
-time is a convention, not a clock: for one station (or operator), item and calendar day (site
-timezone) the carton times are sorted; a gap longer than the break gap is a break and is not
-counted, a gap at or below it is; active hours are the counted gaps plus one average counted gap
-for the first carton. Days are computed one by one and summed, so a break across midnight is
-never counted. Queries run with the session user's permissions through reports.cartons.
+time is a convention, not a clock (spec Decision 3): for one station (or operator) and calendar
+day (site timezone) the carton times of all items are sorted; a gap longer than the break gap is
+a break and is not counted, a gap at or below it is; active hours are the counted gaps plus one
+average counted gap for the first carton. Each counted gap is credited to the item of the carton
+that ends it (the first carton's average to its item), so the per-item rows add up to the
+station's or operator's time and interleaved items never count the same minutes twice. Days are
+computed one by one and summed, so a break across midnight is never counted. Queries run with the
+session user's permissions through reports.aggregate_cartons (newest first, with a note when cut).
 """
+
+from itertools import pairwise
 
 import frappe
 from frappe import _
 from frappe.utils import flt
 
+from ob_packstation import reports
 from ob_packstation.reports import (
 	REPORT_ROLES,
 	ROW_LIMIT,
-	cartons,
 	day_range,
 	escape_text,
 	label,
@@ -41,7 +46,7 @@ def active_hours(timestamps, gap_minutes) -> float:
 	limit = gap_minutes * 60
 	counted = [
 		seconds
-		for seconds in ((later - earlier).total_seconds() for earlier, later in zip(moments, moments[1:]))
+		for seconds in ((later - earlier).total_seconds() for earlier, later in pairwise(moments))
 		if seconds <= limit
 	]
 	if not counted:
@@ -49,41 +54,68 @@ def active_hours(timestamps, gap_minutes) -> float:
 	return (sum(counted) + sum(counted) / len(counted)) / 3600
 
 
-def group_cartons(rows, key_of) -> dict:
-	"""{(key, item): [(day, closed_at, pieces, grams, station)]} for rows of closed cartons."""
+def credited_hours(timeline, gap_minutes) -> dict:
+	"""{item: active hours} of one timeline: the (closed_at, item) of one station or operator on one day.
+
+	The timeline holds every item, so time is never counted twice: each carton after the first is
+	credited the gap before it when that gap is counted (at most `gap_minutes`), and the first carton
+	the average counted gap. The values add up to active_hours of the same times. An item whose
+	cartons got no counted time is absent."""
+	ordered = sorted(timeline, key=lambda entry: entry[0])
+	limit = gap_minutes * 60
+	credit = {}
+	counted = []
+	for (earlier, _item), (later, item) in pairwise(ordered):
+		seconds = (later - earlier).total_seconds()
+		if seconds <= limit:
+			counted.append(seconds)
+			credit[item] = credit.get(item, 0) + seconds
+	if not counted:
+		return {}
+	first_item = ordered[0][1]
+	credit[first_item] = credit.get(first_item, 0) + sum(counted) / len(counted)
+	return {item: seconds / 3600 for item, seconds in credit.items()}
+
+
+def summarise_groups(rows, key_of, gap_minutes) -> dict:
+	"""{(key, item): (summary, entries)} for rows of closed cartons; entries are
+	(day, closed_at, pieces, grams, station).
+
+	Active time comes from one timeline per (key, day) over all items (credited_hours), so a
+	station or operator switching items is never credited the same minutes twice; days are computed
+	one by one and summed, so a break across midnight is never counted. The rate uses only the
+	pieces of the days on which the item got active time: a lone carton adds its pieces to the
+	totals but no time, so it must not inflate the rate."""
 	groups = {}
+	timelines = {}
 	for row in rows:
 		moment = row.closed_at
 		if not moment:
 			continue
-		groups.setdefault((key_of(row), row.item), []).append(
-			(moment.date(), moment, row.qty or 0, row.total_weight_grams or 0, row.station)
-		)
-	return groups
-
-
-def summarise(entries, gap_minutes) -> dict:
-	"""Totals of one (key, item) group: per day active hours first, then summed.
-
-	The rate uses only the pieces of days that have active time: a day with a single carton adds
-	its pieces to the totals but no time, so it must not inflate the rate."""
-	by_day = {}
-	for entry in entries:
-		by_day.setdefault(entry[0], []).append(entry)
-	hours = 0.0
-	rated_pieces = 0
-	for day_entries in by_day.values():
-		day_hours = active_hours([entry[1] for entry in day_entries], gap_minutes)
-		if day_hours > 0:
-			hours += day_hours
-			rated_pieces += sum(entry[2] for entry in day_entries)
-	return {
-		"cartons": len(entries),
-		"pieces": sum(entry[2] for entry in entries),
-		"net_kg": flt(sum(entry[3] for entry in entries) / 1000, 3),
-		"active_hours": flt(hours, 2),
-		"pieces_per_hour": flt(rated_pieces / hours, 1) if hours > 0 else None,
-	}
+		key = key_of(row)
+		entry = (moment.date(), moment, row.qty or 0, row.total_weight_grams or 0, row.station)
+		groups.setdefault((key, row.item), []).append(entry)
+		timelines.setdefault((key, moment.date()), []).append((moment, row.item))
+	hours = {}
+	rated_days = set()
+	for (key, day), timeline in timelines.items():
+		for item, item_hours in credited_hours(timeline, gap_minutes).items():
+			if item_hours > 0:
+				hours[(key, item)] = hours.get((key, item), 0.0) + item_hours
+				rated_days.add((key, item, day))
+	result = {}
+	for (key, item), entries in groups.items():
+		total_hours = hours.get((key, item), 0.0)
+		rated_pieces = sum(entry[2] for entry in entries if (key, item, entry[0]) in rated_days)
+		summary = {
+			"cartons": len(entries),
+			"pieces": sum(entry[2] for entry in entries),
+			"net_kg": flt(sum(entry[3] for entry in entries) / 1000, 3),
+			"active_hours": flt(total_hours, 2),
+			"pieces_per_hour": flt(rated_pieces / total_hours, 1) if total_hours > 0 else None,
+		}
+		result[(key, item)] = (summary, entries)
+	return result
 
 
 def targets_by_station(stations) -> dict:
@@ -128,29 +160,31 @@ def percent(rate, target) -> float | None:
 def query(filters, with_operator=False):
 	"""The closed cartons of the range that match the filters (the line filter selects its stations)."""
 	start, end = day_range(filters, DEFAULT_DAYS)
-	conditions = range_conditions(start, end) + [["status", "=", "Closed"]]
+	conditions = [*range_conditions(start, end), ["status", "=", "Closed"]]
 	for name in ("station", "item") + (("operator",) if with_operator else ()):
 		if filters.get(name):
 			conditions.append([name, "=", filters[name]])
 	if filters.get("line"):
 		on_line = frappe.get_all("Pack Station", pluck="name", filters={"workstation": filters["line"]}, limit=0)
 		conditions.append(["station", "in", on_line or [""]])
-	return cartons(FIELDS, conditions)
+	return reports.aggregate_cartons(FIELDS, conditions)
 
 
 def footer(gap_minutes, truncated) -> str:
 	message = _(
-		"Active time is worked out from the closing times of the cartons: for each station or operator, "
-		"item and day, a gap between two cartons of up to {0} minutes (the break gap in Pack Station "
+		"Active time is worked out from the closing times of the cartons: for each station or operator "
+		"and day, a gap between two cartons of up to {0} minutes (the break gap in Pack Station "
 		"Settings) counts as work and a longer gap is a break; the first carton of a day counts as one "
-		"average gap. Days with a single carton add pieces but no active time, and are left out of "
-		"pieces per hour. The figures are indicative."
+		"average gap. Each gap counts for the item of the carton that ends it, so the item rows add up "
+		"to the station's or operator's time. Days with a single carton add pieces but no active time, "
+		"and are left out of pieces per hour. The figures are indicative."
 	).format(gap_minutes)
 	return f"{message} {truncated}" if truncated else message
 
 
 def common_columns(first) -> list:
-	return first + [
+	return [
+		*first,
 		{"fieldname": "item", "label": _("Item"), "fieldtype": "Link", "options": "Item", "width": 150},
 		{"fieldname": "cartons", "label": _("Cartons"), "fieldtype": "Int", "width": 80},
 		{"fieldname": "pieces", "label": _("Pieces"), "fieldtype": "Int", "width": 90},
@@ -183,8 +217,7 @@ def station_report(filters=None):
 	gap = get_break_gap()
 	targets = targets_by_station(row.station for row in rows)
 	result = []
-	for (station, item), entries in sorted(group_cartons(rows, lambda row: row.station).items()):
-		summary = summarise(entries, gap)
+	for (station, item), (summary, _entries) in sorted(summarise_groups(rows, lambda row: row.station, gap).items()):
 		target = target_for(targets, station, item)
 		result.append(
 			{
@@ -217,9 +250,8 @@ def operator_report(filters=None):
 			)
 		)
 	result = []
-	groups = group_cartons(rows, lambda row: row.operator or NO_OPERATOR)
-	for (operator, item), entries in sorted(groups.items()):
-		summary = summarise(entries, gap)
+	groups = summarise_groups(rows, lambda row: row.operator or NO_OPERATOR, gap)
+	for (operator, item), (summary, entries) in sorted(groups.items()):
 		target = operator_target(targets, entries, item)
 		real = operator != NO_OPERATOR
 		result.append(

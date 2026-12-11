@@ -234,3 +234,33 @@ class TestStationDowntime(IntegrationTestCase):
 		self.assertEqual(
 			{row.role for row in report.roles}, {"Pack Station Manager", "Pack Station User", "System Manager"}
 		)
+
+	# -- fix round: an untested printer is not a fault; a device stretch under a minute is not shown --
+
+	def test_an_untested_printer_is_not_downtime_but_a_searching_scale_is(self):
+		day = self.day
+		self.log(self.one, "Printer", "untested", at(day, 8), at(day, 9))
+		self.log(self.one, "Printer", "searching", at(day, 9), at(day, 10))  # a row written before the fix
+		self.log(self.one, "Scale", "searching", at(day, 8), at(day, 8, 30))
+		self.log(self.one, "Printer", "not_found", at(day, 11), at(day, 11, 5))
+		self.log(self.one, "Printer", "error", at(day, 12), at(day, 12, 5))
+		totals, details = self.split(self.run_report(station=self.one)[0])
+		self.assertEqual(
+			[(d["kind"], d["state"], d["minutes"]) for d in details],
+			[("Scale", "searching", 30), ("Printer", "not_found", 5), ("Printer", "error", 5)],
+		)
+		self.assertEqual((totals[self.one]["scale_minutes"], totals[self.one]["printer_minutes"]), (30, 10))
+
+	def test_a_device_stretch_shorter_than_a_minute_is_not_downtime(self):
+		day = self.day
+		second = datetime.timedelta(seconds=1)
+		self.log(self.one, "Scale", "searching", at(day, 8), at(day, 8) + 20 * second)
+		self.log(self.one, "Printer", "error", at(day, 9), at(day, 9) + 59 * second)
+		self.log(self.one, "Printer", "error", at(day, 10), at(day, 10, 1))  # exactly a minute: shown
+		self.log(self.one, "Offline", "Offline", at(day, 11), at(day, 11) + 30 * second)  # Offline: no grace
+		details = self.split(self.run_report(station=self.one)[0])[1]
+		self.assertEqual([(d["kind"], d["minutes"]) for d in details], [("Printer", 1), ("Offline", 0.5)])
+		# an open device row younger than a minute is not shown either
+		self.log(self.two, "Scale", "error", add_to_date(now_datetime(), seconds=-20))
+		today = str(getdate())
+		self.assertEqual(self.run_report(station=self.two, from_date=today, to_date=today)[0], [])

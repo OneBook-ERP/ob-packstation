@@ -313,7 +313,7 @@ class TestFloorPlan(IntegrationTestCase):
 		self.assertEqual((rows["Floor Plan"].link_type, rows["Floor Plan"].link_to), ("Page", "floor-plan"))
 
 	def test_the_form_hint_for_an_unplaced_station(self):
-		from ob_packstation.pack_station.doctype.pack_station.pack_station import PackStation  # noqa: F401
+		from ob_packstation.pack_station.doctype.pack_station.pack_station import PackStation
 
 		code = self.make_station("FLPH1", 0, 0)
 		doc = frappe.get_doc("Pack Station", code)
@@ -325,3 +325,59 @@ class TestFloorPlan(IntegrationTestCase):
 		doc.enabled = 0
 		doc.onload()
 		self.assertIsNone(doc.get_onload("floor_plan_hint"))
+
+	# -- fix round ----------------------------------------------------------------------
+
+	def test_a_searching_printer_is_untested_not_a_fault_but_a_searching_scale_is(self):
+		printer = self.make_station("FLPX1", scale_state="connected", printer_state="searching")
+		self.seen(printer, 1)
+		tile = self.tile(printer)
+		self.assertEqual(tile["state"], "Online")
+		self.assertEqual(tile["reason"], "Printer not tested yet")
+		scale = self.make_station("FLPX2", 2, 1, scale_state="searching", printer_state="searching")
+		self.seen(scale, 1)
+		self.assertEqual(self.tile(scale)["state"], "Scale fault")
+		for state in ("not_found", "error"):
+			code = self.make_station(f"FLPX3{state[0]}", 3, 1, scale_state="connected", printer_state=state)
+			self.seen(code, 1)
+			self.assertEqual(self.tile(code)["state"], "Printer fault", state)
+
+	def test_interleaved_items_share_one_timeline(self):
+		code = self.make_station(
+			"FLPX4",
+			target_pieces_per_hour=120,
+			items=[
+				{
+					"item": self.items[1],
+					"enabled": 1,
+					"target_weight_grams": 500,
+					"tolerance_grams": 10,
+					"packs_per_carton": 2,
+					"items_per_pack": 12,
+					"target_pieces_per_hour": 120,
+				}
+			],
+		)
+		for step in range(13):  # 08:00 to 09:00 every 5 minutes, items alternating
+			self.make_carton(code, at(8, 0) + datetime.timedelta(minutes=5 * step), item=self.items[step % 2])
+		# one timeline: 12 gaps of 5 plus an average 5 = 65 min; 312 pieces / (65/60) h = 288/h = 240 %
+		tile = self.tile(code)
+		self.assertEqual(tile["percent_of_target"], 240.0)
+		self.assertEqual(tile["target_pieces_per_hour"], 120)
+
+	def test_a_capped_fetch_never_drops_todays_newest_cartons_and_says_so(self):
+		from unittest.mock import patch
+
+		from ob_packstation import reports
+
+		code = self.make_station("FLPX5", target_pieces_per_hour=60)
+		self.make_carton(code, at(8, 0), self.operator)
+		self.make_carton(code, at(8, 10), self.operator, packs=1)
+		self.make_carton(code, at(8, 20), self.other_operator)
+		with patch.object(reports, "AGGREGATE_LIMIT", 2):
+			plan = get_floor_plan()
+		(tile,) = [row for row in plan["stations"] if row["code"] == code]
+		self.assertEqual((tile["cartons"], tile["pieces"]), (3, 24 + 12 + 24))
+		self.assertEqual(tile["operator"], "FLP-OP2: Grace Hopper")
+		self.assertIn("2", plan["note"])
+		self.assertFalse(get_floor_plan().get("note"))

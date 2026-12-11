@@ -203,10 +203,8 @@ def get_station_config(
 		}
 	)
 	changed = changed_telemetry(station, telemetry)
-	touch_station(station, changed)
-	for field, kind in (("scale_state", "Scale"), ("printer_state", "Printer")):
-		if field in changed:
-			status_log.record_state(station.name, kind, changed[field])
+	touch_station(station, changed, log_contact=False)
+	log_pull(station.name, telemetry)
 	return {
 		"station_code": station.station_code,
 		**item_config(station),
@@ -246,7 +244,7 @@ def receive_carton(carton) -> dict:
 	}
 
 
-def touch_station(station: frappe._dict, values: dict | None = None):
+def touch_station(station: frappe._dict, values: dict | None = None, log_contact: bool = True):
 	"""Record contact (and any changed telemetry, in the same update); the flag makes Frappe
 	commit even for a GET request.
 
@@ -259,7 +257,38 @@ def touch_station(station: frappe._dict, values: dict | None = None):
 		update_modified=False,
 	)
 	frappe.flags.commit = True
-	status_log.note_contact(station.name)
+	if log_contact:
+		status_log.note_contact(station.name)
+
+
+STATUS_LOG_SAVEPOINT = "station_status_log"
+
+
+def log_pull(station: str, telemetry: dict):
+	"""Station Status Log for a config pull: the station is online, and every device state it sent
+	(record_state does nothing when the state is unchanged, so a state current before the log
+	existed is still logged once).
+
+	Logging must never fail the pull: an error is written to the Error Log and the pull carries on.
+	A deadlock has already rolled the whole transaction back (the contact is then simply recorded
+	by the next pull); any other error is undone to the savepoint. receive_carton is deliberately
+	not guarded: there a swallowed deadlock would report a rolled-back carton as stored."""
+	frappe.db.savepoint(STATUS_LOG_SAVEPOINT)
+	try:
+		status_log.note_contact(station)
+		for kind, field in status_log.DEVICE_KINDS:
+			if field in telemetry:
+				status_log.record_state(station, kind, telemetry[field])
+	except Exception:
+		try:
+			frappe.db.rollback(save_point=STATUS_LOG_SAVEPOINT)
+		except Exception:
+			pass  # the savepoint went with a transaction the database rolled back (a deadlock)
+		frappe.log_error(
+			title=f"Station Status Log failed for {station}",
+			reference_doctype="Pack Station",
+			reference_name=station,
+		)
 
 
 def read_telemetry(values: dict) -> dict:

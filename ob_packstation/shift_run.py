@@ -2,7 +2,7 @@
 
 The shift list and the standards live in Pack Station Settings."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import frappe
 from frappe import _
@@ -91,7 +91,7 @@ def validate_ratios(settings):
 		seen.add(row.item)
 
 
-def get_shift_for(dt) -> tuple[str, "datetime.date"]:
+def get_shift_for(dt) -> tuple[str, date]:
 	"""(shift name, shift date) for a moment. The boundary minute belongs to the shift that starts
 	then; a shift that crosses midnight is dated the day it started."""
 	moment = get_datetime(dt)

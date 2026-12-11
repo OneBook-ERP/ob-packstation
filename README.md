@@ -158,6 +158,36 @@ Item rows on a Shift Close station: an item listed on the station with Productio
 7. Cartons that could not be given a run (station without a line, no shift covering the time) are **Held**. After fixing the cause use **Carton list > Menu > Release held shift cartons**.
 8. **Material Balance** (workspace and sidebar) reports input, output, scrap and ratio per shift and item.
 
+#### Management views
+
+Four reports and one page for supervisors and managers. They are in the **Packing** workspace and its sidebar (the Floor Plan link follows Shift Runs).
+
+| View | Route | Who can open it |
+|---|---|---|
+| **Floor Plan** (page) | `/desk/floor-plan` | Pack Station User, Pack Station Manager, System Manager |
+| **Productivity by Station** | `/desk/query-report/Productivity by Station` | Pack Station User, Pack Station Manager, System Manager |
+| **Productivity by Operator** | `/desk/query-report/Productivity by Operator` | Pack Station Manager, System Manager only (it names people) |
+| **Day-End Stock** | `/desk/query-report/Day-End Stock` | Pack Station User, Pack Station Manager, System Manager |
+| **Station Downtime** | `/desk/query-report/Station Downtime` | Pack Station User, Pack Station Manager, System Manager |
+
+**Setup:**
+- On each Pack Station, section "Output and Floor": **Floor X** and **Floor Y** are the station's cell on the floor grid, counting from 1 (column, row). **0 means not placed**: the station is then listed under "Unplaced stations" below the grid, and the form shows a hint. Two stations on the same cell overlap, so give each its own cell. **Floor Zone** is a free label shown on the tile.
+- **Target Pieces per Hour** on the station header is the target of its default item; each item row has its own target, which wins for that item. Empty or 0 means no target: no percent is shown.
+- **Pack Station Settings > Break Gap (minutes)**: 5 to 240, default 30.
+
+**Active time (productivity and the Floor Plan percent):** active time is a convention worked out from the cartons' closed times, not a clock. For one station (or operator) and one calendar day (site timezone) all its cartons, of every item, are put on one timeline. A gap between two cartons of at most the break gap counts as work; a longer gap is a break and does not count. The first carton of the day counts as one average counted gap. Each counted gap goes to the item of the carton that ends it, so the item rows add up to the station's time and switching between items never counts the same minutes twice. A day with a single carton adds pieces but no time and is left out of pieces per hour; the first carton after a break gets no time. **The figures are indicative**, for comparing stations and days, not for pay. The reports and the Floor Plan read at most 200,000 cartons, the newest first, and say so when older ones were left out (narrow the dates or filters).
+
+**Floor Plan:** one tile per enabled, placed station, refreshed every 30 seconds: state, operator now (of the station's latest carton today), cartons and pieces today, and percent of target today. State order: **Offline** (not seen for 5 minutes) > **Scale fault** > **Printer fault** > **Online**. connected and simulated are healthy, and an empty device state (older station software) counts as healthy. A printer reporting **searching** is shown as Online with "Printer not tested yet": a Bluetooth printer is only looked for on the first print or Test after the station service starts, so this is not a fault. A scale reporting searching is a fault; not_found and error are faults for both.
+
+**Station Status Log and Station Downtime:**
+- The station's config pull writes **Station Status Log** rows: Online, and every Scale and Printer state change. A printer's searching is logged as **untested**.
+- **Offline** rows are written by a scheduled job every 5 minutes (a station not seen for more than 5 minutes goes Offline from its last contact). **The scheduler and a worker must both run** (`bench schedule` and `bench worker`, or `pilot start`, and the scheduler enabled on the site): without them no Offline rows are written. A gap shorter than one sweep (about 5 to 10 minutes) is missed.
+- While a station is Offline its Scale and Printer rows are closed; they open again from the last reported states when it comes back, so a station switched off for the night does not count device downtime.
+- **Station Downtime** shows Offline, Scale and Printer rows cut to the chosen days (default the last 7); an open row counts until now. Healthy states (connected, simulated) and an untested printer are not downtime, and a Scale or Printer state that lasted under a minute is left out (states pass briefly after every restart). Offline counts every hour the station is off, nights and weekends included.
+- **The Total row of a station may double count:** it adds the minutes of the kinds, which can overlap in time (a scale fault while offline), so it is not the time the station was unusable.
+
+**Day-End Stock:** finished goods, raw material (the raw materials of the default BOMs of the stations' items) and scrap per warehouse from the stock ledger as at the end of the chosen date, plus carton counts. **The carton counts (Awaiting Shift Close, Pending, Held, Failed) are as of now, whatever the date**, and are not filtered by company; Packed on the date counts the cartons closed that day. **Work in process before the packing table is not captured.**
+
 #### Post existing cartons
 
 Cartons received while posting was off stay **Not Applicable**: turning posting on does not post them. To post them, a manager turns posting on and saves, then presses **Pack Station Settings > Post existing cartons**. The Carton list menu has the same item, which opens Settings.

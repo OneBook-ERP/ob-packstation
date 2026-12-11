@@ -3,8 +3,12 @@
 Rows are clipped to the chosen days (whole days in the site timezone); a row that is still open
 counts until now, and nothing after now is counted. Online rows are not downtime (they only bound
 the Offline rows) and a Scale or Printer row is downtime unless the device was healthy
-(connected, or simulated). The first rows are one Total row per station with the minutes by kind;
-the kinds can overlap in time, so the total is their sum, not the time the station was unusable.
+(connected, or simulated) or the printer was only untested (`untested`, or `searching` in rows
+written before that word: a Bluetooth printer is looked for only on its first print or Test). A
+Scale or Printer row shorter than GRACE_SECONDS is not shown either: a station reports passing
+states for a few seconds after every restart. The first rows are one Total row per station with
+the minutes by kind; the kinds can overlap in time, so the total is their sum, not the time the
+station was unusable.
 """
 
 import frappe
@@ -12,9 +16,12 @@ from frappe import _
 from frappe.utils import flt, get_datetime, now_datetime
 
 from ob_packstation.reports import REPORT_ROLES, ROW_LIMIT, choice, day_range, escape_text
+from ob_packstation.status_log import UNTESTED
 
 KINDS = ("Offline", "Scale", "Printer")
 HEALTHY_STATES = ("connected", "simulated")
+UNTESTED_PRINTER_STATES = (UNTESTED, "searching")
+GRACE_SECONDS = 60
 DEFAULT_DAYS = 7
 TOTAL = "Total"
 LOG = "Station Status Log"
@@ -39,7 +46,9 @@ def columns() -> list:
 def footer(truncated) -> str:
 	message = _(
 		"Rows are cut to the chosen days and a row that is still open counts until now. Online time is not "
-		"downtime; a scale or printer counts as down unless it reported connected or simulated. The Total "
+		"downtime; a scale or printer counts as down unless it reported connected or simulated, a printer "
+		"that is not tested yet is not down, and a scale or printer state that lasted under a minute is "
+		"left out. The Total "
 		"row of a station adds the minutes of its kinds, which can overlap in time."
 	)
 	return f"{message} {truncated}" if truncated else message
@@ -66,7 +75,7 @@ def clipped_rows(start, end, filters, now) -> tuple[list, str | None]:
 		truncated = _("Showing the first {0} rows; narrow the filters to see the rest").format(ROW_LIMIT)
 	rows = []
 	for row in found:
-		if row.status_kind != "Offline" and row.state in HEALTHY_STATES:
+		if not is_downtime(row, now):
 			continue
 		begin = max(get_datetime(row.started_at), start)
 		finish = min(get_datetime(row.ended_at) if row.ended_at else end, end)
@@ -84,6 +93,16 @@ def clipped_rows(start, end, filters, now) -> tuple[list, str | None]:
 			}
 		)
 	return rows, truncated
+
+
+def is_downtime(row, now) -> bool:
+	"""Offline always; a device row unless healthy, an untested printer, or shorter than the grace."""
+	if row.status_kind == "Offline":
+		return True
+	if row.state in HEALTHY_STATES or (row.status_kind == "Printer" and row.state in UNTESTED_PRINTER_STATES):
+		return False
+	ended = get_datetime(row.ended_at) if row.ended_at else now
+	return (ended - get_datetime(row.started_at)).total_seconds() >= GRACE_SECONDS
 
 
 def total_rows(rows) -> list:

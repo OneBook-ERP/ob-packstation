@@ -282,7 +282,7 @@ class TestProductivityReports(IntegrationTestCase):
 		self.assertEqual(self.run_report(station=self.station)[0][0]["cartons"], 2)
 
 	def test_empty_range_and_bad_dates(self):
-		rows, columns, message = self.run_report(station=self.station)
+		rows, columns, _message = self.run_report(station=self.station)
 		self.assertEqual(rows, [])
 		self.assertTrue(columns)
 		with self.assertRaises(frappe.ValidationError):
@@ -396,3 +396,54 @@ class TestProductivityReports(IntegrationTestCase):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			productivity.filter_options()
+
+	# -- fix round: one timeline per key and day; the aggregate cap -------------------
+
+	def alternate(self, steps, **values):
+		"""Cartons from 08:00 every 5 minutes, items alternating (the first item first)."""
+		for step in range(steps):
+			self.make_carton(at(8, 0) + datetime.timedelta(minutes=5 * step), item=self.items[step % 2], **values)
+
+	def test_interleaved_items_count_the_wall_time_once(self):
+		# 08:00 to 10:00 every 5 minutes, A and B alternating: 25 cartons, 24 gaps of 5 minutes.
+		# One timeline: 120 counted minutes plus one average gap of 5 for the first carton = 125.
+		# Each carton is credited the gap before it: A gets 12 gaps + the first average = 65 minutes,
+		# B gets 12 gaps = 60 minutes. Per item timelines would have given 130 + 120 = 250.
+		self.alternate(25)
+		rows = {row["item"]: row for row in self.run_report(station=self.station)[0]}
+		first, second = rows[self.items[0]], rows[self.items[1]]
+		self.assertEqual((first["cartons"], second["cartons"]), (13, 12))
+		self.assertAlmostEqual(first["active_hours"], round(65 / 60, 2))
+		self.assertAlmostEqual(second["active_hours"], 1.0)
+		self.assertAlmostEqual(first["pieces_per_hour"], round(13 * 24 / (65 / 60), 1))
+		self.assertAlmostEqual(second["pieces_per_hour"], 288.0)
+		moments = [at(8, 0) + datetime.timedelta(minutes=5 * step) for step in range(25)]
+		self.assertAlmostEqual(
+			sum(productivity.credited_hours([(m, None) for m in moments], 30).values()), active_hours(moments, 30)
+		)
+		operator_rows = self.run_report(OPERATOR_REPORT, operator=self.operator)[0]
+		self.assertAlmostEqual(sum(row["active_hours"] for row in operator_rows), round(65 / 60, 2) + 1.0)
+
+	def test_a_short_switch_to_another_item_is_not_counted_twice(self):
+		# A 08:00, 08:10; B 08:20, 08:30, 08:40; A 08:50: six cartons, five gaps of 10 minutes.
+		for minute, item in ((0, 0), (10, 0), (20, 1), (30, 1), (40, 1), (50, 0)):
+			self.make_carton(at(8, minute), item=self.items[item])
+		rows = {row["item"]: row for row in self.run_report(station=self.station)[0]}
+		self.assertAlmostEqual(rows[self.items[0]]["active_hours"], 0.5)  # 10 + 10 + first average 10
+		self.assertAlmostEqual(rows[self.items[1]]["active_hours"], 0.5)  # 10 + 10 + 10
+
+	def test_the_aggregate_cap_keeps_the_newest_cartons_and_says_so(self):
+		from unittest.mock import patch
+
+		from ob_packstation import reports
+
+		self.make_carton(at(8, 0, day_offset=-1))
+		self.burst([at(8, 0), at(8, 10)])
+		with patch.object(reports, "AGGREGATE_LIMIT", 2):
+			rows, _columns, message = self.run_report(station=self.station)
+		self.assertEqual(rows[0]["cartons"], 2)  # today's two, not yesterday's
+		self.assertAlmostEqual(rows[0]["active_hours"], 20 / 60, places=2)
+		self.assertIn("newest 2 cartons", message)
+		rows, _columns, message = self.run_report(station=self.station)
+		self.assertEqual(rows[0]["cartons"], 3)
+		self.assertNotIn("newest", message)

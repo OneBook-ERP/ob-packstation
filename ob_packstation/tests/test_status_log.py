@@ -294,3 +294,96 @@ class TestStatusLog(IntegrationTestCase):
 		self.assertEqual(get_break_gap(), 30)
 		self.save_gap(90)
 		self.assertEqual(get_break_gap(), 90)
+
+	# --- fix round: index, guarded pull, device rows while offline, untested printer ---------
+
+	def test_the_open_row_lookup_has_its_own_index_and_the_locking_read_uses_it(self):
+		from ob_packstation import status_log
+
+		self.assertTrue(frappe.db.has_index(f"tab{LOG}", status_log.OPEN_ROW_INDEX))
+		plan = frappe.db.sql(
+			"explain " + status_log.OPEN_ROW_SQL.replace(" for update", ""),
+			{"station": self.station.name, "kind": "Scale"},
+			as_dict=True,
+		)
+		self.assertEqual(plan[0]["key"], status_log.OPEN_ROW_INDEX)
+
+	def test_a_failing_status_log_never_fails_the_config_pull(self):
+		from unittest.mock import patch
+
+		from ob_packstation import status_log
+
+		frappe.set_user(self.user)
+		with patch.object(status_log, "record_state", side_effect=RuntimeError("deadlock")):
+			config = get_station_config(scale_state="error", printer_state="connected")
+		self.assertEqual(config["station_code"], "SL1")
+		with patch.object(status_log, "note_contact", side_effect=RuntimeError("deadlock")):
+			self.assertEqual(get_station_config()["station_code"], "SL1")
+		frappe.set_user("Administrator")
+		self.assertTrue(frappe.get_all("Error Log", filters={"method": ["like", "%Station Status Log%"]}))
+
+	def test_a_failing_status_log_still_fails_a_carton_post(self):
+		from unittest.mock import patch
+
+		from ob_packstation import status_log
+
+		frappe.set_user(self.user)
+		with patch.object(status_log, "note_contact", side_effect=RuntimeError("deadlock")):
+			with self.assertRaises(RuntimeError):
+				receive_carton(self.carton_payload("SL1-0002"))
+
+	def test_going_offline_closes_the_device_rows_at_last_seen(self):
+		earlier = add_to_date(now_datetime(), hours=-3)
+		record_state(self.station.name, "Scale", "connected", earlier)
+		record_state(self.station.name, "Printer", "error", earlier)
+		seen = self.stale(self.station, 20)
+		mark_offline_stations()
+		for kind in ("Scale", "Printer"):
+			(row,) = self.rows(kind=kind)
+			self.assertEqual(row.ended_at, seen, kind)
+
+	def test_coming_back_reopens_the_device_rows_from_the_stored_states(self):
+		frappe.db.set_value(
+			"Pack Station", self.station.name, {"scale_state": "error", "printer_state": "connected"},
+			update_modified=False,
+		)
+		record_state(self.station.name, "Scale", "error", add_to_date(now_datetime(), hours=-3))
+		self.stale(self.station, 20)
+		mark_offline_stations()
+		frappe.db.set_value("Pack Station", self.station.name, "last_seen", now_datetime(), update_modified=False)
+		mark_offline_stations()
+		scale = self.rows(kind="Scale")
+		self.assertEqual([(row.state, row.ended_at is None) for row in scale], [("error", False), ("error", True)])
+		self.assertEqual([(row.state, row.ended_at is None) for row in self.rows(kind="Printer")], [("connected", True)])
+
+	def test_a_state_current_before_any_change_is_logged_by_the_next_pull(self):
+		# the state was stored before the log existed, so it is no change against the stored field
+		frappe.db.set_value("Pack Station", self.station.name, "scale_state", "error", update_modified=False)
+		frappe.set_user(self.user)
+		get_station_config(scale_state="error")
+		frappe.set_user("Administrator")
+		self.assertEqual([row.state for row in self.rows(kind="Scale")], ["error"])
+
+	def test_a_searching_printer_is_logged_as_untested(self):
+		frappe.set_user(self.user)
+		get_station_config(scale_state="searching", printer_state="searching")
+		frappe.set_user("Administrator")
+		self.assertEqual([row.state for row in self.rows(kind="Printer")], ["untested"])
+		self.assertEqual([row.state for row in self.rows(kind="Scale")], ["searching"])
+
+	def carton_payload(self, code):
+		return {
+			"carton_code": code,
+			"station_code": "SL1",
+			"item": self.item,
+			"pack_count": 1,
+			"items_per_pack": 100,
+			"qty": 100,
+			"total_weight_grams": 500,
+			"target_weight_grams": 500,
+			"tolerance_grams": 10,
+			"is_partial": 0,
+			"closed_at": "2026-12-08 10:30:00",
+			"reprint_count": 0,
+			"packs": [{"sequence": 1, "weight_grams": 500, "weighed_at": "2026-12-08 10:00:00"}],
+		}

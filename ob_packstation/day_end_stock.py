@@ -12,8 +12,8 @@ read without the user's own stock permissions.
 
 import frappe
 from frappe import _
-from frappe.utils import flt, nowdate
 from frappe.query_builder.functions import Count, Sum
+from frappe.utils import flt, nowdate
 
 from ob_packstation.reports import REPORT_ROLES, ROW_LIMIT, escape_text, parse_date
 from ob_packstation.shift_run import apply_defaults, get_scrap_item
