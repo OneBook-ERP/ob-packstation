@@ -4,6 +4,17 @@ from frappe.model import no_value_fields
 from frappe.model.document import Document
 from frappe.utils import cint, get_datetime
 
+# The closed box as the station weighed it (spec 4.5); a carton not box weighed has its net as gross.
+BOX_FIELDS = [
+	"box_weighed",
+	"packing_weight_grams",
+	"box_tolerance_grams",
+	"expected_gross_grams",
+	"gross_weight_grams",
+	"box_override",
+	"override_reason",
+	"override_supervisor",
+]
 IMMUTABLE_FIELDS = [
 	"carton_code",
 	"station",
@@ -20,6 +31,7 @@ IMMUTABLE_FIELDS = [
 	"received_at",
 	"operator",
 	"closed_by",
+	*BOX_FIELDS,
 ]
 IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]
 # Set once, when the station reports the label printed or skipped; fixed from then on.
@@ -72,6 +84,8 @@ class Carton(Document):
 	def validate(self):
 		self.validate_quantity()
 		self.validate_totals()
+		if self.is_new():
+			self.validate_box()
 		self.validate_sequences()
 		self.validate_unchanged()
 		self.validate_shift_run_open()
@@ -88,6 +102,16 @@ class Carton(Document):
 			frappe.throw(
 				_("Pack count {0} does not match {1} pack rows").format(self.pack_count, len(self.packs))
 			)
+
+	def validate_box(self):
+		"""A weighed box has a gross above zero and an override a reason; any other carton's gross is its net."""
+		if not cint(self.box_weighed):
+			self.gross_weight_grams = self.total_weight_grams
+			return
+		if cint(self.gross_weight_grams) <= 0:
+			frappe.throw(_("A weighed box needs a gross weight above 0 g"))
+		if cint(self.box_override) and not (self.override_reason or "").strip():
+			frappe.throw(_("A box accepted by a supervisor needs a reason"))
 
 	def validate_quantity(self):
 		"""Quantity is packs times items per pack; a new carton without one gets it computed."""

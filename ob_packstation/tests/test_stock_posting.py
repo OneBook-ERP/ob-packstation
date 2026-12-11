@@ -748,7 +748,10 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
 			self.payload(code="PSP1-BOOM"), enqueue_error=ConnectionError("redis unreachable")
 		)
 		self.assertEqual(len(calls), 1)
-		self.assertEqual(reply, {"carton_code": "PSP1-BOOM", "created": True, "label_status": "Pending"})
+		self.assertEqual(
+			reply,
+			{"carton_code": "PSP1-BOOM", "created": True, "label_status": "Pending", "box_weighed": False},
+		)
 		self.assertEqual(self.carton("PSP1-BOOM").stock_status, "Pending")
 
 	def test_receive_reply_is_unchanged_when_enqueue_posting_itself_fails(self):
@@ -761,7 +764,10 @@ class TestStockPosting(PostingFixtures, IntegrationTestCase):
 				reply = receive_carton(self.payload(code="PSP1-BROKEN"))
 		finally:
 			frappe.set_user("Administrator")
-		self.assertEqual(reply, {"carton_code": "PSP1-BROKEN", "created": True, "label_status": "Pending"})
+		self.assertEqual(
+			reply,
+			{"carton_code": "PSP1-BROKEN", "created": True, "label_status": "Pending", "box_weighed": False},
+		)
 		self.assertTrue(frappe.db.exists("Carton", "PSP1-BROKEN"))
 
 	def test_enqueue_posting_with_posting_off_changes_nothing(self):

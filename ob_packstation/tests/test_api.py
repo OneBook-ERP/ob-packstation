@@ -18,7 +18,6 @@ from ob_packstation.api import (
 )
 from ob_packstation.tests.site_settings import use_default_settings
 
-
 CONTRACT = Path(__file__).parent / "fixtures" / "box_contract" / "station_config.json"
 BOX_KEYS = ("packing_weight_grams", "box_tolerance_grams", "pack_hold_seconds", "box_hold_seconds")
 OLD_KEYS = (
@@ -156,7 +155,12 @@ class TestStationApi(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		station = frappe.get_doc("Pack Station", "API1")
 		station.update(
-			{"target_weight_grams": 1000, "tolerance_grams": 20, "packs_per_carton": 10, "items_per_pack": 100}
+			{
+				"target_weight_grams": 1000,
+				"tolerance_grams": 20,
+				"packs_per_carton": 10,
+				"items_per_pack": 100,
+			}
 		)
 		station.save(ignore_permissions=True)
 		frappe.set_user(self.user)
@@ -287,7 +291,10 @@ class TestStationApi(IntegrationTestCase):
 
 	def test_receive_carton_creates_record_and_touches_station(self):
 		result = receive_carton(self.payload())
-		self.assertEqual(result, {"carton_code": "API1-0001", "created": True, "label_status": "Pending"})
+		self.assertEqual(
+			result,
+			{"carton_code": "API1-0001", "created": True, "label_status": "Pending", "box_weighed": False},
+		)
 		carton = frappe.get_doc("Carton", "API1-0001")
 		self.assertEqual(carton.station, "API1")
 		self.assertEqual(len(carton.packs), 2)
@@ -297,7 +304,10 @@ class TestStationApi(IntegrationTestCase):
 	def test_receive_carton_is_idempotent(self):
 		self.assertTrue(receive_carton(self.payload())["created"])
 		second = receive_carton(self.payload())
-		self.assertEqual(second, {"carton_code": "API1-0001", "created": False, "label_status": "Pending"})
+		self.assertEqual(
+			second,
+			{"carton_code": "API1-0001", "created": False, "label_status": "Pending", "box_weighed": False},
+		)
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
 	def test_station_cannot_post_for_another_station(self):
@@ -393,6 +403,8 @@ class TestStationApi(IntegrationTestCase):
 				"closed_at",
 				"is_partial",
 				"status",
+				"gross_weight_grams",
+				"box_weighed",
 			},
 		)
 		self.assertEqual(result["total_weight_grams"], 1002)
@@ -467,7 +479,10 @@ class TestStationApi(IntegrationTestCase):
 		receive_carton(self.payload())
 		with patch("ob_packstation.api.carton_exists", return_value=False):
 			result = receive_carton(self.payload())
-		self.assertEqual(result, {"carton_code": "API1-0001", "created": False, "label_status": "Pending"})
+		self.assertEqual(
+			result,
+			{"carton_code": "API1-0001", "created": False, "label_status": "Pending", "box_weighed": False},
+		)
 		self.assertEqual(frappe.db.count("Carton", {"carton_code": "API1-0001"}), 1)
 
 	def test_code_owned_by_another_station_is_rejected_and_unchanged(self):
@@ -722,7 +737,10 @@ class TestStationApi(IntegrationTestCase):
 		payload = self.payload()
 		payload.update(label_status="Printed", label_printed_at="2026-12-08T10:30:00Z")
 		result = receive_carton(payload)
-		self.assertEqual(result, {"carton_code": "API1-0001", "created": False, "label_status": "Printed"})
+		self.assertEqual(
+			result,
+			{"carton_code": "API1-0001", "created": False, "label_status": "Printed", "box_weighed": False},
+		)
 		self.assertEqual(self.label_row().label_status, "Printed")
 
 	def test_repeat_receive_with_a_contradicting_label_is_noted_not_refused(self):
@@ -754,6 +772,8 @@ class TestStationApi(IntegrationTestCase):
 				"closed_at",
 				"is_partial",
 				"status",
+				"gross_weight_grams",
+				"box_weighed",
 			},
 		)
 

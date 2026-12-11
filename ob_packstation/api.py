@@ -17,6 +17,8 @@ LOOKUP_FIELDS = [
 	"closed_at",
 	"is_partial",
 	"status",
+	"gross_weight_grams",
+	"box_weighed",
 ]
 CARTON_FIELDS = [
 	"carton_code",
@@ -41,6 +43,16 @@ REQUIRED_FIELDS = ["carton_code", "station_code", "item", "packs"]
 # The label outcome a station reports once the label printed or a supervisor skipped it.
 LABEL_STATUSES = ("Printed", "Skipped")
 LABEL_KEYS = ["label_status", "label_printed_at", "label_skipped_by", "label_skip_reason"]
+
+
+# The closed box as the station weighed it (spec 4.6); an older station sends none of these.
+BOX_NUMBER_KEYS = [
+	"packing_weight_grams",
+	"box_tolerance_grams",
+	"expected_gross_grams",
+	"gross_weight_grams",
+]
+BOX_KEYS = ["box_weighed", "box_override", *BOX_NUMBER_KEYS, "override_reason", "override_supervisor"]
 
 
 # Without these a carton would publish a piece count that ignores the items in each pack.
@@ -91,6 +103,7 @@ def validate_payload(payload):
 			frappe.throw(_("{0} must be text").format(field), frappe.ValidationError)
 	if payload.get("label_status") is not None:
 		read_label(*(payload.get(key) for key in LABEL_KEYS))
+	read_box(payload)
 
 
 def validate_numbers(payload):
@@ -252,10 +265,12 @@ def receive_carton(carton) -> dict:
 			# contradiction is noted for review but never refuses the carton itself.
 			apply_label(code, read_label(*(payload.get(key) for key in LABEL_KEYS)), refuse_conflict=False)
 	touch_station(station)
+	stored = frappe.db.get_value("Carton", code, ["label_status", "box_weighed"], as_dict=True)
 	return {
 		"carton_code": code,
 		"created": bool(created),
-		"label_status": frappe.db.get_value("Carton", code, "label_status"),
+		"label_status": stored.label_status,
+		"box_weighed": bool(stored.box_weighed),
 	}
 
 
@@ -421,7 +436,8 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 		label = read_label(*(payload.get(key) for key in LABEL_KEYS))
 		label, unknown_skipper = label_values(label)
 		unknown += unknown_skipper
-	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown]))
+	box, box_notes = read_box(payload)
+	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown, *box_notes]))
 	document = frappe.get_doc(
 		{
 			"doctype": "Carton",
@@ -444,6 +460,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			"items_per_pack": int(payload["items_per_pack"]),
 			"qty": int(payload["qty"]),
 			**(label or {}),
+			**box,
 			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
 		}
 	)
@@ -452,6 +469,81 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 	except DuplicateEntryError:
 		return False
 	return True
+
+
+def read_box(payload: dict) -> tuple[dict, list[str]]:
+	"""Carton values for the closed box, and review notes; ValidationError for a malformed box.
+
+	A carton is proof: a box outside its window or an expected gross that is not net plus
+	packing is stored and noted, never refused."""
+	weighed, override = read_flag(payload, "box_weighed"), read_flag(payload, "box_override")
+	for key in BOX_NUMBER_KEYS:
+		if payload.get(key) is not None and not is_number(payload[key]):
+			frappe.throw(_("{0} must be a number").format(key), frappe.ValidationError)
+	values = {
+		"box_weighed": int(weighed),
+		"packing_weight_grams": round(payload.get("packing_weight_grams") or 0),
+		"box_tolerance_grams": round(payload.get("box_tolerance_grams") or 0),
+		"box_override": 0,
+	}
+	if not weighed:
+		return values, [_("box_override sent for a box not weighed")] if override else []
+	gross, expected = payload.get("gross_weight_grams"), payload.get("expected_gross_grams")
+	if gross is None or gross <= 0:
+		frappe.throw(_("A weighed box needs a gross_weight_grams above 0"), frappe.ValidationError)
+	values.update(gross_weight_grams=round(gross), expected_gross_grams=round(expected) if expected else None)
+	notes = box_notes(values, sum(pack["weight_grams"] for pack in payload["packs"]), override)
+	if override:
+		override_values, override_notes = read_override(payload)
+		values.update(override_values)
+		notes += override_notes
+	return values, notes
+
+
+def read_flag(payload: dict, key: str) -> bool:
+	"""A box flag; missing (an older station) is false, anything but true or false is refused."""
+	value = payload.get(key)
+	if value is not None and not isinstance(value, bool):
+		frappe.throw(_("{0} must be true or false").format(key), frappe.ValidationError)
+	return bool(value)
+
+
+def box_notes(box: dict, net: int, override: bool) -> list[str]:
+	"""Review notes for a weighed box: an expected gross that is not net plus packing, and a box
+	outside its window that no supervisor accepted."""
+	notes = []
+	gross, expected, packing = (
+		box["gross_weight_grams"],
+		box["expected_gross_grams"],
+		box["packing_weight_grams"],
+	)
+	if expected != net + packing:
+		notes.append(
+			_("Expected box weight {0} g is not net {1} g + packing {2} g").format(expected, net, packing)
+		)
+	window_centre = expected or net + packing
+	if not override and abs(gross - window_centre) > box["box_tolerance_grams"]:
+		notes.append(
+			_("Box weight {0} g is outside {1} g ± {2} g without a supervisor override").format(
+				gross, window_centre, box["box_tolerance_grams"]
+			)
+		)
+	return notes
+
+
+def read_override(payload: dict) -> tuple[dict, list[str]]:
+	"""Carton values for a supervisor-accepted box, and a note for a supervisor the ERP does not know."""
+	reason, supervisor = payload.get("override_reason"), payload.get("override_supervisor")
+	for key, value in (("override_reason", reason), ("override_supervisor", supervisor)):
+		if value is not None and not isinstance(value, str):
+			frappe.throw(_("{0} must be text").format(key), frappe.ValidationError)
+	if not (reason or "").strip():
+		frappe.throw(_("A box accepted by a supervisor needs a reason"), frappe.ValidationError)
+	values = {"box_override": 1, "override_reason": plain_text(reason) or NO_TEXT_REASON}
+	if supervisor and frappe.db.exists("Pack Operator", supervisor):
+		return {**values, "override_supervisor": supervisor}, []
+	note = _("override_supervisor {0} is not a Pack Operator").format(supervisor or _("(none)"))
+	return values, [note]
 
 
 def carton_operators(payload: dict) -> tuple[dict, list[str]]:
@@ -567,7 +659,8 @@ def get_station_operators() -> dict:
 @frappe.whitelist(allow_guest=True)
 def lookup_carton(code: str) -> dict:
 	"""Public, read-only carton summary without pack weights: carton_code, item_name, pack_count,
-	qty, total_weight_grams, closed_at, is_partial, status."""
+	qty, total_weight_grams (net), closed_at, is_partial, status, gross_weight_grams (the label's
+	weight) and box_weighed."""
 	row = frappe.db.get_value("Carton", code, LOOKUP_FIELDS, as_dict=True)
 	if not row:
 		return {}
@@ -580,6 +673,8 @@ def lookup_carton(code: str) -> dict:
 		"closed_at": row.closed_at,
 		"is_partial": row.is_partial,
 		"status": row.status,
+		"gross_weight_grams": row.gross_weight_grams or row.total_weight_grams,
+		"box_weighed": bool(row.box_weighed),
 	}
 
 

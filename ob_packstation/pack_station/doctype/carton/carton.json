@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-10 11:00:00.000000",
+ "modified": "2026-12-12 10:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -26,6 +26,16 @@
   "item_differs_from_station",
   "review_note",
   "reprint_count",
+  "box_section",
+  "box_weighed",
+  "gross_weight_grams",
+  "expected_gross_grams",
+  "packing_weight_grams",
+  "box_tolerance_grams",
+  "column_break_box",
+  "box_override",
+  "override_reason",
+  "override_supervisor",
   "label_section",
   "label_status",
   "label_printed_at",
@@ -168,6 +178,66 @@
    "fieldname": "reprint_count",
    "fieldtype": "Int",
    "label": "Reprint Count",
+   "read_only": 1
+  },
+  {
+   "fieldname": "box_section",
+   "fieldtype": "Section Break",
+   "label": "Box"
+  },
+  {
+   "fieldname": "box_weighed",
+   "fieldtype": "Check",
+   "label": "Box Weighed",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "gross_weight_grams",
+   "fieldtype": "Int",
+   "label": "Gross Weight (g)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expected_gross_grams",
+   "fieldtype": "Int",
+   "label": "Expected Gross (g)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "packing_weight_grams",
+   "fieldtype": "Int",
+   "label": "Packing Weight (g)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "box_tolerance_grams",
+   "fieldtype": "Int",
+   "label": "Box Tolerance (g)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_box",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "box_override",
+   "fieldtype": "Check",
+   "label": "Box Override",
+   "read_only": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "override_reason",
+   "fieldtype": "Small Text",
+   "label": "Override Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "override_supervisor",
+   "fieldtype": "Link",
+   "label": "Override Supervisor",
+   "options": "Pack Operator",
    "read_only": 1
   },
   {
