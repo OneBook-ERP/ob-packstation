@@ -140,5 +140,10 @@ def mark_missing(loading_slip: str, batch_no: str, reason: str) -> dict:
 
 
 def after_change(slip: str) -> dict:
-	"""What the screen needs after a roll changed."""
-	return {"pending": pending(slip), "purchase_receipt": None, "receipt_error": None}
+	"""What the screen needs after a roll changed. The last roll books the receipt."""
+	from ob_packstation.roll_receipt import try_receipt
+
+	left, receipt, error = pending(slip), None, None
+	if not left and frappe.db.count(ROW, {"parent": slip, "status": RECEIVED}):
+		receipt, error = try_receipt(slip)
+	return {"pending": left, "purchase_receipt": receipt, "receipt_error": error}

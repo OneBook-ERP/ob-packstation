@@ -275,6 +275,7 @@ required_apps = ["erpnext"]
 
 # Stock posting: keep a Carton in step with its Stock Entry, and retry cartons waiting to post.
 doc_events = {
+	"Purchase Receipt": {"on_cancel": "ob_packstation.roll_receipt.on_receipt_cancel"},
 	"Batch": {"validate": "ob_packstation.roll_weights.validate_batch"},
 	"Stock Entry": {
 		"on_submit": "ob_packstation.stock_posting.on_stock_entry_submit",
