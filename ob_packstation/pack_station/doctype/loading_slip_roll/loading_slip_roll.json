@@ -1,0 +1,95 @@
+{
+ "doctype": "DocType",
+ "name": "Loading Slip Roll",
+ "module": "Pack Station",
+ "creation": "2026-12-13 10:00:00.000000",
+ "modified": "2026-12-13 10:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "istable": 1,
+ "editable_grid": 1,
+ "field_order": [
+  "batch_no",
+  "item",
+  "supplier_net_kg",
+  "supplier_gross_kg",
+  "status",
+  "section_code",
+  "description",
+  "added_manually",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "batch_no",
+   "fieldtype": "Data",
+   "label": "Batch No",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Item",
+   "options": "Item",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "supplier_net_kg",
+   "fieldtype": "Float",
+   "label": "Supplier Net (kg)",
+   "precision": "3",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "supplier_gross_kg",
+   "fieldtype": "Float",
+   "label": "Supplier Gross (kg)",
+   "precision": "3"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Expected\nReceived\nMissing",
+   "default": "Expected",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "section_code",
+   "fieldtype": "Data",
+   "label": "Section Code"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  },
+  {
+   "fieldname": "added_manually",
+   "fieldtype": "Check",
+   "label": "Added by Hand",
+   "read_only": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note",
+   "in_list_view": 1,
+   "columns": 2
+  }
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

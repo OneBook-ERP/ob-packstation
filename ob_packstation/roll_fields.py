@@ -9,6 +9,7 @@ WEIGHT_FIELDS = ("supplier_net_kg", "supplier_gross_kg", "our_gross_kg", "our_ne
 BATCH_FIELDS = (
 	("roll_section", "Section Break", "Roll", {}),
 	("roll_status", "Select", "Roll Status", {"options": ROLL_STATUSES}),
+	("loading_slip", "Link", "Loading Slip", {"options": "Loading Slip"}),
 	("lot_no", "Data", "Lot No", {}),
 	("supplier_net_kg", "Float", "Supplier Net (kg)", {"precision": "3"}),
 	("supplier_gross_kg", "Float", "Supplier Gross (kg)", {"precision": "3"}),
