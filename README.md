@@ -13,6 +13,7 @@ The production process is continuous: one press feeds three weighing stations, o
 | [docs/operations.md](docs/operations.md) | Installation, first-time setup checklist, the supervisor's shift runbook, troubleshooting, tests, upgrades, demo data to clean. |
 | [docs/branding.md](docs/branding.md) | What is branded and how to brand ERPNext and this app's workspace icon. |
 | [docs/open-points.md](docs/open-points.md) | Open decisions, customer data needed, pilot checklist, known limitations (snapshot of 2026-12-11). |
+| [docs/requirements/2026-12-11-roll-traceability-and-dispatch.md](docs/requirements/2026-12-11-roll-traceability-and-dispatch.md) | Requirements from the 2026-12-11 client call: supplier rolls, weight reconciliation, serial traceability, dispatch and OTP exception. Draft, not built. |
 | [docs/design/README.md](docs/design/README.md) | The design specifications and implementation plans each phase was built from. |
 
 The sections below are the detailed reference for posting, shift close and the management views.

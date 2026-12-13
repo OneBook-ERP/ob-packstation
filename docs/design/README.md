@@ -13,5 +13,7 @@ They are copies of the files in the project's planning folder, unchanged. The ph
 | [2026-12-10-shift-run-material-balance.md](2026-12-10-shift-run-material-balance.md) | Implementation plan | The task list that built the Shift Run and the close engine. |
 | [2026-12-11-management-views-design.md](2026-12-11-management-views-design.md) | Specification | Phase 3: Station Status Log, Productivity by Station and Operator, Day-End Stock, Station Downtime, Floor Plan, the active-time rule. |
 | [2026-12-11-management-views.md](2026-12-11-management-views.md) | Implementation plan | The task list that built the management views. |
+| [2026-12-11-roll-based-production-design.md](2026-12-11-roll-based-production-design.md) | Specification | Roll-based production: the roll is the run, shift only reports. Approved 2026-12-13, not built. |
+| [2026-12-13-roll-foundation.md](2026-12-13-roll-foundation.md) | Implementation plan | Phase 1 of the above: loading slip import, roll inward with weights, Purchase Receipt, variance list. |
 
 See also [../open-points.md](../open-points.md) for what is still open.

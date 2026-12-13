@@ -10,7 +10,7 @@ Last updated 2026-12-11 (end of day). Repos: station `OneBook-ERP/packstation-pi
 4. **Pi to ERPNext address**: the dev Mac's IP changed (192.168.1.x to 192.168.0.109). Use the Mac's `.local` name in the Pi config (tested, works) or a router address reservation. Production will use the Onebook URL.
 5. **S01 posting mode**: S01 is in Shift Close on the dev site (real cartons wait in the open shift). Keep for demos or switch back?
 6. **Operator hours**: now derived from first to last carton per operator. Do we add station login/logout session events for exact hours?
-7. **Roll weights** (level 2): measured roll start/end weights instead of one input number per shift. Build or not?
+7. **Roll weights** (level 2): measured roll start/end weights instead of one input number per shift. Build or not? Answer from the 2026-12-11 client call: build. See [requirements/2026-12-11-roll-traceability-and-dispatch.md](requirements/2026-12-11-roll-traceability-and-dispatch.md).
 8. **Backdating**: entries post on the date the job runs (not the shift end). Accepted for now; revisit if a customer needs month-end accuracy.
 
 ## B. Needed from the customer (real numbers)
