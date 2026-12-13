@@ -2,6 +2,7 @@
 
 import frappe
 from frappe import _
+from frappe.utils import cstr
 
 from ob_packstation.roll_slip_parser import parse_jindal_slip, read_pdf_text
 from ob_packstation.stock_posting import MANAGER_ROLES
@@ -50,3 +51,27 @@ def create_from_pdf(
 	return create_from_slip(
 		data, supplier, purchase_order=purchase_order, rate_per_kg=rate_per_kg, source_file=file_url
 	)
+
+
+@frappe.whitelist(methods=["POST"])
+def add_roll(loading_slip: str, batch_no: str, item: str, supplier_net_kg: str | float, reason: str) -> None:
+	"""A roll on the truck but not on the slip, added by a manager who says why."""
+	from ob_packstation.roll_inward import parse_kg
+
+	frappe.only_for(MANAGER_ROLES)
+	if not cstr(reason).strip():
+		frappe.throw(_("Say why the roll is being added"))
+	slip = frappe.get_doc(SLIP, loading_slip, for_update=True)
+	if slip.purchase_receipt:
+		frappe.throw(_("This slip already has a Purchase Receipt: enter the roll on a new slip"))
+	slip.append(
+		"rolls",
+		{
+			"batch_no": batch_no,
+			"item": item,
+			"supplier_net_kg": parse_kg(supplier_net_kg),
+			"added_manually": 1,
+			"note": cstr(reason).strip(),
+		},
+	)
+	slip.save()
