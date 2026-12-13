@@ -17,6 +17,7 @@ def match_item(supplier: str, section_code: str) -> str | None:
 		filters={"supplier": supplier, "supplier_part_no": section_code, "parenttype": "Item"},
 		pluck="parent",
 	)
+	items = frappe.get_all("Item", filters={"name": ("in", items), "disabled": 0}, pluck="name") if items else []
 	if len(set(items)) > 1:
 		frappe.throw(_("Section code {0} is on more than one item: {1}").format(section_code, ", ".join(items)))
 	return items[0] if items else None

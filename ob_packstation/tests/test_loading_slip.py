@@ -55,6 +55,10 @@ class TestLoadingSlip(IntegrationTestCase):
 			create_from_slip(data, self.supplier)
 		self.assertFalse(frappe.db.exists("Loading Slip", {"slip_no": data["slip_no"]}))
 
+	def test_a_disabled_item_is_not_matched(self):
+		frappe.db.set_value("Item", self.item, "disabled", 1)
+		self.assert_nothing_created(slip_data())
+
 	def test_an_item_without_batch_tracking_is_refused(self):
 		frappe.db.set_value("Item", self.item, "has_batch_no", 0)
 		self.assert_nothing_created(slip_data())

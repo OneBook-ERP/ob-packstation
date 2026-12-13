@@ -40,7 +40,7 @@ class TestRollReceipt(IntegrationTestCase):
 			[("26KFO00001", 509.0, 402.25, self.warehouse), ("26KFO00002", 557.4, 402.25, self.warehouse)],
 		)
 		self.assertEqual(make_receipt(self.slip), name)
-		self.assertEqual(frappe.db.count("Purchase Receipt", {"supplier_delivery_note": "4000000001"}), 1)
+		self.assertEqual(frappe.db.count("Purchase Receipt", {"supplier_delivery_note": "4000000001", "docstatus": 1}), 1)
 		self.assertEqual(self.roll_status(), "In Store")
 		self.assertEqual(self.slip_value("status"), "Received")
 

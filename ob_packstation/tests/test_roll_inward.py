@@ -101,3 +101,9 @@ class TestRollInward(IntegrationTestCase):
 		)
 		self.assertEqual(row, (1, "on the truck, not on the slip"))
 		self.assertEqual(confirm_roll(self.slip, "26KFO00003", "448", "446.2")["pending"], 2)
+
+	def test_the_screen_is_open_to_the_receiving_roles(self):
+		page = frappe.get_doc("Page", "roll-inward")
+		self.assertEqual(
+			{row.role for row in page.roles}, {"Pack Station Manager", "Pack Station User", "System Manager"}
+		)
