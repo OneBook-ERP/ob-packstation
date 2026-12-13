@@ -38,7 +38,10 @@ def parse_kg(value) -> float:
 def scan_roll(code: str) -> dict:
 	frappe.only_for(INWARD_ROLES)
 	row = find_roll(cstr(code).strip().upper())
+	from ob_packstation.roll_weights import receipt_tolerance_kg
+
 	return {
+		"tolerance_kg": receipt_tolerance_kg(),
 		"loading_slip": row.parent,
 		"batch_no": row.batch_no,
 		"item": row.item,
@@ -59,6 +62,8 @@ def find_roll(code: str):
 	if not rows and code:
 		expected = frappe.get_all(ROW, filters={"status": EXPECTED}, fields=fields)
 		rows = [row for row in expected if row.batch_no.upper() in code]
+	# A roll missing from one truck can be listed again on a later slip: that row is the live one.
+	rows = [row for row in rows if row.status != MISSING] or rows
 	if len(rows) != 1:
 		problem = _("No loading slip has this roll: {0}") if not rows else _("More than one roll matches: {0}")
 		frappe.throw(problem.format(code or "-"))
@@ -124,7 +129,7 @@ def confirm_roll(
 		"batch_no": batch.name,
 		"variance_kg": batch.receipt_variance_kg,
 		"flagged": batch.receipt_flagged,
-		**after_change(slip.name),
+		**after_change(slip),
 	}
 
 
@@ -137,7 +142,7 @@ def mark_missing(loading_slip: str, batch_no: str, reason: str) -> dict:
 	slip, row = expected_row(loading_slip, batch_no)
 	row.db_set({"status": MISSING, "note": reason})
 	slip.add_comment("Comment", _("Roll {0} marked missing: {1}").format(row.batch_no, reason))
-	return after_change(slip.name)
+	return after_change(slip)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -150,11 +155,15 @@ def mark_claim_reported(batch_no: str, reported_on: str | None = None) -> None:
 	frappe.get_doc("Batch", batch_no, for_update=True).db_set("claim_reported_on", date)
 
 
-def after_change(slip: str) -> dict:
-	"""What the screen needs after a roll changed. The last roll books the receipt."""
+def after_change(slip) -> dict:
+	"""What the screen needs after a roll changed. The last roll books the receipt.
+
+	Counted from the locked slip: a plain query can still see the snapshot from before another
+	user's confirm committed, and nobody would book the receipt."""
 	from ob_packstation.roll_receipt import try_receipt
 
-	left, receipt, error = pending(slip), None, None
-	if not left and frappe.db.count(ROW, {"parent": slip, "status": RECEIVED}):
-		receipt, error = try_receipt(slip)
+	statuses = [row.status for row in slip.rolls]
+	left, receipt, error = statuses.count(EXPECTED), None, None
+	if not left and RECEIVED in statuses:
+		receipt, error = try_receipt(slip.name)
 	return {"pending": left, "purchase_receipt": receipt, "receipt_error": error}

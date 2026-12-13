@@ -22,6 +22,9 @@ def make_receipt(loading_slip: str) -> str:
 	rows = [row for row in slip.rolls if row.status == RECEIVED]
 	if any(row.status == EXPECTED for row in slip.rolls) or not rows:
 		frappe.throw(_("Every roll must be received or marked missing first"))
+	held = receipt_holding([row.batch_no for row in rows])
+	if held:
+		frappe.throw(_("Roll {0} is already on Purchase Receipt {1}").format(held.batch_no, held.receipt))
 	# ERPNext checks the session user's own rights while building a receipt, which floor users lack:
 	# book it as the Posting User, as carton posting does. Who received each roll is on its Batch.
 	posting_user = frappe.db.get_single_value("Pack Station Settings", "posting_user") or "Administrator"
@@ -95,6 +98,68 @@ def try_receipt(loading_slip: str) -> tuple[str | None, str | None]:
 		message = cstr(error)[:1000] or type(error).__name__
 		frappe.db.set_value(SLIP, loading_slip, {"status": "Receipt Failed", "receipt_error": message})
 		return None, message
+
+
+def receipt_holding(batch_nos: list):
+	"""The submitted Purchase Receipt, if any, that already brought one of these batches in."""
+	entry, bundle, receipt = (
+		frappe.qb.DocType(name) for name in ("Serial and Batch Entry", "Serial and Batch Bundle", RECEIPT)
+	)
+	found = (
+		frappe.qb.from_(entry)
+		.join(bundle)
+		.on(entry.parent == bundle.name)
+		.join(receipt)
+		.on(bundle.voucher_no == receipt.name)
+		.select(entry.batch_no, receipt.name.as_("receipt"))
+		.where(entry.batch_no.isin(batch_nos))
+		.where(bundle.voucher_type == RECEIPT)
+		.where(bundle.is_cancelled == 0)
+		.where((receipt.docstatus == 1) & (receipt.is_return == 0))
+		.limit(1)
+	).run(as_dict=True)
+	return found[0] if found else None
+
+
+def batches_of(doc) -> list:
+	"""The batch numbers a receipt's rows bring in, typed on the row or held in its bundle."""
+	bundles = [row.serial_and_batch_bundle for row in doc.items if row.serial_and_batch_bundle]
+	held = (
+		frappe.get_all("Serial and Batch Entry", {"parent": ("in", bundles)}, pluck="batch_no") if bundles else []
+	)
+	return sorted({batch for batch in [*(row.batch_no for row in doc.items), *held] if batch})
+
+
+def on_receipt_submit(doc, method=None):
+	"""Any receipt of a slip's rolls (ours, an amendment, one typed by hand) is that slip's receipt.
+
+	A second one would double the stock and what the supplier is owed, so it is refused."""
+	batch_nos = batches_of(doc)
+	if doc.is_return or not batch_nos:
+		return
+	rows = frappe.get_all(
+		"Loading Slip Roll",
+		filters={"batch_no": ("in", batch_nos), "status": RECEIVED},
+		fields=["parent", "batch_no"],
+	)
+	for slip_name in {row.parent for row in rows}:
+		slip = frappe.db.get_value(
+			SLIP, slip_name, ["supplier", "purchase_receipt"], as_dict=True, for_update=True
+		)
+		if slip.supplier != doc.supplier:
+			continue
+		if slip.purchase_receipt and slip.purchase_receipt != doc.name:
+			frappe.throw(
+				_("The rolls of loading slip {0} are already on Purchase Receipt {1}").format(
+					slip_name, slip.purchase_receipt
+				)
+			)
+		frappe.db.set_value(
+			SLIP, slip_name, {"purchase_receipt": doc.name, "status": "Received", "receipt_error": None}
+		)
+		for row in rows:
+			if row.parent == slip_name:
+				frappe.db.set_value("Batch", row.batch_no, "roll_status", IN_STORE)
 
 
 def on_receipt_cancel(doc, method=None):

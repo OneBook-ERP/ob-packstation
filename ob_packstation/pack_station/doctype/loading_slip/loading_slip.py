@@ -59,7 +59,9 @@ class LoadingSlip(Document):
 		if not frappe.db.get_value("Item", row.item, "has_batch_no"):
 			frappe.throw(_("Item {0} needs batch tracking (Has Batch No) to receive rolls").format(row.item))
 		other = frappe.db.get_value(
-			"Loading Slip Roll", {"batch_no": row.batch_no, "parent": ("!=", self.name or "")}, "parent"
+			"Loading Slip Roll",
+			{"batch_no": row.batch_no, "parent": ("!=", self.name or ""), "status": ("!=", "Missing")},
+			"parent",
 		)
 		if other:
 			frappe.throw(_("Roll {0} is already on loading slip {1}").format(row.batch_no, other))

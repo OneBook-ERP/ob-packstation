@@ -1,4 +1,5 @@
 import frappe
+from erpnext.stock.doctype.batch.batch import get_batch_qty
 from frappe.exceptions import ValidationError
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, today
@@ -99,3 +100,49 @@ class TestRollReceipt(IntegrationTestCase):
 		result = self.confirm_both()
 		self.assertIsNone(result["receipt_error"])
 		self.assertTrue(result["purchase_receipt"])
+
+	def receive_then_cancel(self):
+		name = self.confirm_both()["purchase_receipt"]
+		frappe.get_doc("Purchase Receipt", name).cancel()
+		return name
+
+	def amend(self, name):
+		amended = frappe.copy_doc(frappe.get_doc("Purchase Receipt", name))
+		amended.amended_from = name
+		amended.docstatus = 0
+		for row, batch in zip(amended.items, ("26KFO00001", "26KFO00002"), strict=True):
+			row.update({"use_serial_batch_fields": 1, "batch_no": batch, "serial_and_batch_bundle": None})
+		return amended.insert()
+
+	def stock(self):
+		return get_batch_qty("26KFO00001", self.warehouse)
+
+	def test_an_amended_receipt_takes_the_slip_back(self):
+		amended = self.amend(self.receive_then_cancel())
+		amended.submit()
+		self.assertEqual(
+			(self.slip_value("status"), self.slip_value("purchase_receipt")), ("Received", amended.name)
+		)
+		self.assertEqual(self.roll_status(), "In Store")
+		self.assertEqual(make_receipt(self.slip), amended.name)
+		self.assertEqual(self.stock(), 509.0)
+
+	def test_a_roll_cannot_be_received_twice_through_an_amendment(self):
+		draft = self.amend(self.receive_then_cancel())
+		make_receipt(self.slip)
+		with self.assertRaises(ValidationError):
+			draft.submit()
+
+	def test_make_receipt_refuses_rolls_another_receipt_holds(self):
+		amended = self.amend(self.receive_then_cancel())
+		amended.submit()
+		frappe.db.set_value("Loading Slip", self.slip, "purchase_receipt", None)
+		with self.assertRaisesRegex(ValidationError, amended.name):
+			make_receipt(self.slip)
+
+	def test_a_return_of_a_received_roll_is_allowed(self):
+		from erpnext.stock.doctype.purchase_receipt.purchase_receipt import make_purchase_return
+
+		name = self.confirm_both()["purchase_receipt"]
+		make_purchase_return(name).insert().submit()
+		self.assertEqual(self.slip_value("purchase_receipt"), name)

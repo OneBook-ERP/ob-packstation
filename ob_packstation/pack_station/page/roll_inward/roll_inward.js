@@ -6,7 +6,7 @@ frappe.pages["roll-inward"].on_page_load = function (wrapper) {
 	const UNUSUAL_SHARE = 0.05;
 	let roll = null;
 	let busy = false;
-	let tolerance = 2;
+	let tolerance = 0;
 
 	const big = "height:56px;font-size:1.3rem";
 	const body = $(`
@@ -45,6 +45,7 @@ frappe.pages["roll-inward"].on_page_load = function (wrapper) {
 
 	function show(found) {
 		roll = found;
+		tolerance = found.tolerance_kg;
 		body.find(".title").text(`${found.batch_no}  ·  ${found.description || found.item_name}`);
 		body.find(".details").text(
 			`${found.supplier}  ·  ${found.item_name}  ·  ${__("Supplier net {0} kg", [kg(found.supplier_net_kg)])}  ·  ` +
@@ -168,9 +169,6 @@ frappe.pages["roll-inward"].on_page_load = function (wrapper) {
 		);
 	}
 
-	frappe.db.get_single_value("Pack Station Settings", "receipt_tolerance_kg").then((value) => {
-		tolerance = Number(value) || tolerance;
-	});
 	wrapper.on_roll_inward_show = () => scan.focus();
 };
 

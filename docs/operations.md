@@ -235,7 +235,9 @@ On the Carton form the Box section holds the same facts (read-only), with the pa
 4. After the last roll the Purchase Receipt is booked at the supplier's weight. If it fails, the slip says why; fix it and press **Make Receipt**.
 5. **Claims:** open **Roll Receipt Variance** with "Open claims only", tell the supplier, then **Mark claim reported**.
 
-A received roll cannot be removed from its slip. To redo a receipt, cancel the Purchase Receipt and make it again from the slip.
+A received roll cannot be removed from its slip. To redo a receipt, cancel the Purchase Receipt, then either amend and submit it or press **Make Receipt** on the slip, not both: a second receipt for the same rolls is refused.
+
+A roll marked missing can be listed again on a later slip.
 
 ## 5. Troubleshooting
 

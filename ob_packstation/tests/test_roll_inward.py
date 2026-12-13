@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.exceptions import ValidationError
 from frappe.tests import IntegrationTestCase
@@ -107,3 +109,23 @@ class TestRollInward(IntegrationTestCase):
 		self.assertEqual(
 			{row.role for row in page.roles}, {"Pack Station Manager", "Pack Station User", "System Manager"}
 		)
+
+	def test_a_floor_user_gets_the_tolerance_with_the_scan(self):
+		frappe.set_user(roll_setup.user_with_role("Pack Station User"))
+		self.assertEqual(scan_roll("26KFO00001")["tolerance_kg"], 2.0)
+
+	def test_the_last_roll_is_counted_from_the_locked_slip(self):
+		# A plain count can read a snapshot taken before another user's confirm committed.
+		confirm_roll(self.slip, "26KFO00001", "511.4", "509.9")
+		with patch("ob_packstation.roll_inward.pending", return_value=1):
+			result = confirm_roll(self.slip, "26KFO00002", "560", "557.4")
+		self.assertEqual(result["pending"], 0)
+		self.assertTrue(result["purchase_receipt"])
+
+	def test_a_missing_roll_can_arrive_on_a_later_slip(self):
+		mark_missing(self.slip, "26KFO00002", "not on the truck")
+		later = create_from_slip(
+			slip_data(slip_no="4000000002", batches=("26KFO00002",)), self.supplier, rate_per_kg=402.25
+		)
+		self.assertEqual(scan_roll("26KFO00002")["loading_slip"], later)
+		self.assertEqual(confirm_roll(later, "26KFO00002", "511.4", "509.9")["pending"], 0)

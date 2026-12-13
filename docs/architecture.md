@@ -385,7 +385,7 @@ Foil is received roll by roll. A roll is an ERPNext **Batch** named by the suppl
 | **Loading Slip** (child **Loading Slip Roll**) | The rolls a supplier says are on a truck, typed in or imported from the dispatch-detail PDF (`roll_slip_parser.py`, `loading_slip.py`). Items are matched by the supplier's section code (Item Supplier, Supplier Part No) |
 | Custom Fields on **Batch** (`roll_fields.py`) | Supplier and our weights, variance, flag, claim date, who received it and roll status. `roll_weights.py` computes them and refuses to rewrite a recorded weight without a reason |
 | **Roll Inward** page (`roll_inward.py`) | Scan, type our gross and net, confirm: creates the Batch. A manager can mark a roll missing or add one that is not on the slip |
-| `roll_receipt.py` | When no roll is still expected, books one Purchase Receipt at the **supplier's net**, as the Posting User. A failure is kept on the slip (status Receipt Failed) and **Make Receipt** retries. Cancelling the receipt reopens the slip |
+| `roll_receipt.py` | When no roll is still expected, books one Purchase Receipt at the **supplier's net**, as the Posting User. A failure is kept on the slip (status Receipt Failed) and **Make Receipt** retries. Cancelling the receipt reopens the slip; submitting its amendment (or any receipt of these rolls) links that one to the slip, and a second receipt for the same batches is refused |
 | **Roll Receipt Variance** report, notification "Roll Claim Window Closing" | Our weight against the supplier's; the reminder goes to Pack Station Managers a day before `claim_by` |
 
 ```
