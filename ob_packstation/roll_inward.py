@@ -4,9 +4,10 @@ import math
 
 import frappe
 from frappe import _
-from frappe.utils import cint, cstr, flt, now_datetime
+from frappe.utils import cint, cstr, flt, getdate, now_datetime, nowdate
 
 from ob_packstation.pack_station.doctype.loading_slip.loading_slip import EXPECTED, RECEIVED
+from ob_packstation.reports import parse_date
 from ob_packstation.stock_posting import MANAGER_ROLES
 
 SLIP = "Loading Slip"
@@ -137,6 +138,16 @@ def mark_missing(loading_slip: str, batch_no: str, reason: str) -> dict:
 	row.db_set({"status": MISSING, "note": reason})
 	slip.add_comment("Comment", _("Roll {0} marked missing: {1}").format(row.batch_no, reason))
 	return after_change(slip.name)
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_claim_reported(batch_no: str, reported_on: str | None = None) -> None:
+	"""Record that the supplier has been told about this roll's weight."""
+	frappe.only_for(MANAGER_ROLES)
+	date = parse_date(reported_on or nowdate(), _("Reported On"))
+	if date > getdate(nowdate()):
+		frappe.throw(_("Reported On cannot be in the future"))
+	frappe.get_doc("Batch", batch_no, for_update=True).db_set("claim_reported_on", date)
 
 
 def after_change(slip: str) -> dict:

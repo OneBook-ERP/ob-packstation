@@ -220,6 +220,23 @@ An operator cannot accept a wrong box; a supervisor can, with one of four reason
 
 On the Carton form the Box section holds the same facts (read-only), with the packing weight and tolerance the station used. A carton whose box was weighed but outside its window without an override, or whose expected gross is not packs plus packing, carries a review note instead of being refused.
 
+### 4.7 Receiving foil rolls
+
+**Once, before the first truck:**
+
+1. For each foil specification make an Item: UOM **Kg**, **Has Batch No** ticked, automatic batch creation **off**, and on the Supplier row the mill's section code as **Supplier Part No**.
+2. In Pack Station Settings set the **Foil Warehouse**, the receipt tolerance (default 2 kg) and the claim window (default 3 days). Blank or 0 reads as the default.
+
+**For each truck:**
+
+1. Loading Slip > New > **Import from PDF** (the mill's dispatch detail), with the supplier and either a submitted Purchase Order or a rate per kg. If any line or section code is not understood, nothing is created.
+2. Open **Roll Inward**. Scan a roll, type our gross and net, confirm. A weight far from the supplier's asks for a second confirmation.
+3. A roll that did not arrive: **Mark missing**. A roll that arrived but is not listed: **Add roll**. Both need a manager and a reason.
+4. After the last roll the Purchase Receipt is booked at the supplier's weight. If it fails, the slip says why; fix it and press **Make Receipt**.
+5. **Claims:** open **Roll Receipt Variance** with "Open claims only", tell the supplier, then **Mark claim reported**.
+
+A received roll cannot be removed from its slip. To redo a receipt, cancel the Purchase Receipt and make it again from the slip.
+
 ## 5. Troubleshooting
 
 | You see | Cause and fix |

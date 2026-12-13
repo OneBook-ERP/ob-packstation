@@ -37,6 +37,7 @@ SHIFT_REPORTS = {
 	"Productivity by Operator",
 	"Day-End Stock",
 	"Station Downtime",
+	"Roll Receipt Variance",
 }
 MODULE_PATH = os.path.join(os.path.dirname(reports.__file__), "pack_station")
 

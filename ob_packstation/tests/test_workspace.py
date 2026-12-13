@@ -53,6 +53,7 @@ REPORTS = {
 	"Productivity by Operator",
 	"Day-End Stock",
 	"Station Downtime",
+	"Roll Receipt Variance",
 }
 SHORTCUTS = {
 	"Shift Run",
@@ -214,6 +215,13 @@ class TestShippedDeskFiles(IntegrationTestCase):
 		labels = [row.label for row in sidebar.items]
 		self.assertGreater(labels.index("Material Balance"), labels.index("Reports"))
 		self.assertLess(labels.index("Material Balance"), labels.index("ERPNext"))
+
+	def test_the_roll_links_are_in_the_workspace_and_the_sidebar(self):
+		links = {("Page", "roll-inward"), ("DocType", "Loading Slip"), ("Report", "Roll Receipt Variance")}
+		workspace = frappe.get_doc("Workspace", WORKSPACE)
+		self.assertLessEqual(links, {(row.link_type, row.link_to) for row in workspace.links})
+		sidebar = frappe.get_doc("Sidebar", SIDEBAR)
+		self.assertLessEqual(links, {(row.link_type, row.link_to) for row in sidebar.items})
 
 	def test_no_sidebar_or_workspace_label_takes_a_doctype_url(self):
 		# Frappe routes /desk/<slug>: a sidebar item or workspace page named like a doctype's slug
