@@ -275,6 +275,7 @@ required_apps = ["erpnext"]
 
 # Stock posting: keep a Carton in step with its Stock Entry, and retry cartons waiting to post.
 doc_events = {
+	"Batch": {"validate": "ob_packstation.roll_weights.validate_batch"},
 	"Stock Entry": {
 		"on_submit": "ob_packstation.stock_posting.on_stock_entry_submit",
 		"before_cancel": "ob_packstation.shift_close.before_stock_entry_cancel",
@@ -295,3 +296,7 @@ scheduler_events = {
 		],
 	}
 }
+
+# Roll fields on Batch (custom fields, so they are created here and by a patch).
+after_install = "ob_packstation.roll_fields.setup_roll_fields"
+after_migrate = ["ob_packstation.roll_fields.setup_roll_fields"]

@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-12 09:00:00.000000",
+ "modified": "2026-12-13 10:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -31,7 +31,10 @@
   "fg_warehouse",
   "box_weighing_section",
   "default_pack_hold_seconds",
-  "default_box_hold_seconds"
+  "default_box_hold_seconds",
+  "roll_section",
+  "receipt_tolerance_kg",
+  "claim_days"
  ],
  "fields": [
   {
@@ -194,6 +197,27 @@
    "label": "Default Box Hold (s)",
    "default": "3",
    "description": "Seconds the closed box must stay steady in range (1 to 30). An item may override it."
+  },
+  {
+   "fieldname": "roll_section",
+   "fieldtype": "Section Break",
+   "label": "Roll Receipt"
+  },
+  {
+   "fieldname": "receipt_tolerance_kg",
+   "fieldtype": "Float",
+   "label": "Receipt Tolerance (kg)",
+   "default": "2",
+   "non_negative": 1,
+   "description": "A roll whose net differs from the supplier's by more than this is flagged"
+  },
+  {
+   "fieldname": "claim_days",
+   "fieldtype": "Int",
+   "label": "Claim Window (days)",
+   "default": "3",
+   "non_negative": 1,
+   "description": "Days after receipt in which a shortage must be reported to the supplier"
   }
  ],
  "permissions": [

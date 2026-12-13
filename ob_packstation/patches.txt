@@ -8,3 +8,4 @@ ob_packstation.patches.set_carton_quantities
 ob_packstation.patches.create_roles
 ob_packstation.patches.rename_sidebar
 ob_packstation.patches.set_carton_gross_weights
+ob_packstation.patches.add_roll_fields
