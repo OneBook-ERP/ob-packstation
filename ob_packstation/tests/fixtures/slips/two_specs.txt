@@ -1,0 +1,24 @@
+PRINT DATE: 30.11.2026
+JINDAL ALUMINIUM LIMITED
+ROLLING DIVISION
+MATERIAL DISPATCH DETAIL
+TEST BUYER
+Vehicle No: TN00XX0000
+Loading Slip No: 4000000001
+Document Date: 28.11.2026
+Sl No. Item Code & Description Batch No. Net Weight Grs Weight Length Pieces Heat No.
+1 Characteristics: Alloy: 8006  Temper: H24  Thickness: 0.032  Width: 839.00
+Core-Type: ALUMINIUM  Core-ID: 6"  Surface: BSB  Part-No:
+Packing Type: HDPE + PALLET PACKING @ 0/-
+93058006XXH24X0.0320X839.00 - 0.032 MM- Aluminium SRC Bare Foil
+26KFO00001 590.600 590.800 0001
+2 26KFO00002 557.400 557.600 0001
+3 Characteristics: Alloy: 8006  Temper: H24  Thickness: 0.028  Width: 799.00
+Core-Type: ALUMINIUM  Core-ID: 6"  Surface: BSB  Part-No:
+93058006XXH24X0.0280X799.00 - 0.028 MM- Aluminium SRC Bare Foil
+26KFO00003 446.200 446.400 0001
+Subtotal 3 1,594.200 1,594.800 3 3
+TOTAL
+Dunnage Weight:            60.000 KG
+Total Gross Weight:       1,654.800 KG
+3 1,594.200 1,594.800 3 3
