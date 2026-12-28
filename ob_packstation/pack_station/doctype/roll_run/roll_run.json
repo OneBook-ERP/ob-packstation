@@ -1,0 +1,245 @@
+{
+ "doctype": "DocType",
+ "name": "Roll Run",
+ "module": "Pack Station",
+ "creation": "2026-12-28 21:00:00.000000",
+ "modified": "2026-12-28 21:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "autoname": "RR-.YYYY.-.#####",
+ "naming_rule": "Expression (old style)",
+ "track_changes": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "field_order": [
+  "status",
+  "batch_no",
+  "workstation",
+  "item",
+  "foil_item",
+  "warehouse",
+  "started_on",
+  "started_by",
+  "closed_on",
+  "closed_by",
+  "weights_section",
+  "supplier_net_kg",
+  "our_net_kg",
+  "core_kg",
+  "usable_kg",
+  "output_column",
+  "boxes",
+  "box_kg",
+  "loose_packets_kg",
+  "loose_pieces_kg",
+  "output_kg",
+  "cup_waste_kg",
+  "scrap_kg",
+  "scrap_percent",
+  "close_entry"
+ ],
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "read_only": 1,
+   "options": "Running\nClosed",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "batch_no",
+   "fieldtype": "Link",
+   "label": "Roll",
+   "read_only": 1,
+   "options": "Batch",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "workstation",
+   "fieldtype": "Link",
+   "label": "Machine",
+   "read_only": 1,
+   "options": "Workstation",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Product",
+   "read_only": 1,
+   "options": "Item",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "foil_item",
+   "fieldtype": "Link",
+   "label": "Foil Item",
+   "read_only": 1,
+   "options": "Item"
+  },
+  {
+   "fieldname": "warehouse",
+   "fieldtype": "Link",
+   "label": "Foil Warehouse",
+   "read_only": 1,
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "started_on",
+   "fieldtype": "Datetime",
+   "label": "Started On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "started_by",
+   "fieldtype": "Link",
+   "label": "Started By",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "closed_on",
+   "fieldtype": "Datetime",
+   "label": "Closed On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "closed_by",
+   "fieldtype": "Link",
+   "label": "Closed By",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "weights_section",
+   "fieldtype": "Section Break",
+   "label": "Weights",
+   "read_only": 1
+  },
+  {
+   "fieldname": "supplier_net_kg",
+   "fieldtype": "Float",
+   "label": "Company Net (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "our_net_kg",
+   "fieldtype": "Float",
+   "label": "Our Net (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "core_kg",
+   "fieldtype": "Float",
+   "label": "Core (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "usable_kg",
+   "fieldtype": "Float",
+   "label": "Net minus Core (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "output_column",
+   "fieldtype": "Column Break",
+   "label": "",
+   "read_only": 1
+  },
+  {
+   "fieldname": "boxes",
+   "fieldtype": "Int",
+   "label": "Boxes",
+   "read_only": 1
+  },
+  {
+   "fieldname": "box_kg",
+   "fieldtype": "Float",
+   "label": "Total Box Weight (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "loose_packets_kg",
+   "fieldtype": "Float",
+   "label": "Loose Packets (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "loose_pieces_kg",
+   "fieldtype": "Float",
+   "label": "Loose Pieces (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "output_kg",
+   "fieldtype": "Float",
+   "label": "Total Output (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "cup_waste_kg",
+   "fieldtype": "Float",
+   "label": "Cup Waste (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "scrap_kg",
+   "fieldtype": "Float",
+   "label": "Scrap (kg)",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "scrap_percent",
+   "fieldtype": "Percent",
+   "label": "Scrap %",
+   "read_only": 1,
+   "precision": "2",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "close_entry",
+   "fieldtype": "Link",
+   "label": "Core and Scrap Entry",
+   "read_only": 1,
+   "options": "Stock Entry"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Pack Station User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ]
+}

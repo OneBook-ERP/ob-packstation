@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-12 10:00:00.000000",
+ "modified": "2026-12-28 21:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -59,7 +59,8 @@
   "stock_posted_at",
   "stock_attempts",
   "packs_section",
-  "packs"
+  "packs",
+  "roll_run"
  ],
  "fields": [
   {
@@ -411,6 +412,14 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "Arrived after its shift run was closed; attached to the line's open run"
+  },
+  {
+   "fieldname": "roll_run",
+   "fieldtype": "Link",
+   "label": "Roll Run",
+   "options": "Roll Run",
+   "read_only": 1,
+   "in_standard_filter": 1
   }
  ],
  "permissions": [

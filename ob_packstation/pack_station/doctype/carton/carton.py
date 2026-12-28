@@ -31,6 +31,7 @@ IMMUTABLE_FIELDS = [
 	"received_at",
 	"operator",
 	"closed_by",
+	"roll_run",
 	*BOX_FIELDS,
 ]
 IMMUTABLE_PACK_FIELDS = ["sequence", "weight_grams", "weighed_at"]

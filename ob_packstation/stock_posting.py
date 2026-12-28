@@ -408,7 +408,8 @@ def make_entry(carton, settings) -> dict:
 	another Work Order on the cartons."""
 	station = get_station(carton.station)
 	row = station_row(carton, station)
-	mode = effective_mode(row, settings)
+	# A carton made from a roll is posted at once, whatever the station's mode.
+	mode = RECEIVE if carton.get("roll_run") else effective_mode(row, settings)
 	if mode == SHIFT_CLOSE:
 		# Never posted one by one: the carton waits in its Shift Run, which posts at close.
 		from ob_packstation.shift_run import shift_close_values
@@ -444,6 +445,10 @@ def make_entry(carton, settings) -> dict:
 					carton.item, _(" in company {0}").format(company) if company else ""
 				)
 			)
+	if carton.get("roll_run"):
+		from ob_packstation.roll_run import make_repack
+
+		return make_repack(posting)
 	return make_receipt(posting)
 
 

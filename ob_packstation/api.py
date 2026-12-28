@@ -6,7 +6,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
-from ob_packstation import credentials, shift_run, status_log, stock_posting
+from ob_packstation import credentials, roll_run, shift_run, status_log, stock_posting
 from ob_packstation.item_standards import weighing_standards
 
 LOOKUP_FIELDS = [
@@ -154,6 +154,7 @@ def get_calling_station() -> frappe._dict:
 			"tolerance_grams",
 			"packs_per_carton",
 			"items_per_pack",
+			"workstation",
 		],
 		as_dict=True,
 	)
@@ -258,7 +259,8 @@ def receive_carton(carton) -> dict:
 	if created:
 		# A Shift Close station's carton goes to its Shift Run and is never posted one by one;
 		# any other only gets marked Pending (posting on) and queued to start after commit.
-		if not shift_run.receive_into_run(code):
+		on_roll = frappe.db.get_value("Carton", code, "roll_run")
+		if on_roll or not shift_run.receive_into_run(code):
 			stock_posting.enqueue_posting(code)
 	if not created:
 		validate_owner(code, station)
@@ -439,7 +441,11 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 		label, unknown_skipper = label_values(label)
 		unknown += unknown_skipper
 	box, box_notes = read_box(payload)
-	note = "\n".join(filter(None, [build_review_note(payload, station, listed), *unknown, *box_notes]))
+	closed_at = to_system_datetime(payload.get("closed_at"), "closed_at")
+	run, run_note = roll_run.run_for_carton(station, payload["item"], closed_at)
+	note = "\n".join(
+		filter(None, [build_review_note(payload, station, listed), *unknown, *box_notes, run_note])
+	)
 	document = frappe.get_doc(
 		{
 			"doctype": "Carton",
@@ -447,6 +453,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			"status": "Closed",
 			"item_differs_from_station": int(listed is None),
 			"review_note": note,
+			"roll_run": run,
 			**operators,
 			"received_at": now_datetime(),
 			"packs": [
@@ -463,7 +470,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			"qty": int(payload["qty"]),
 			**(label or {}),
 			**box,
-			"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
+			"closed_at": closed_at,
 		}
 	)
 	try:
