@@ -3,7 +3,7 @@
  "name": "Pack Station",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-11 12:30:00.000000",
+ "modified": "2026-12-28 12:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -36,6 +36,14 @@
   "scale_state",
   "printer_state",
   "software_version",
+  "cpu_temp_c",
+  "under_voltage",
+  "throttled",
+  "mem_free_mb",
+  "disk_free_mb",
+  "load_1m",
+  "uptime_s",
+  "wifi_dbm",
   "enabled"
  ],
  "fields": [
@@ -177,6 +185,56 @@
    "fieldname": "software_version",
    "fieldtype": "Data",
    "label": "Software Version",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cpu_temp_c",
+   "fieldtype": "Float",
+   "label": "CPU Temperature (°C)",
+   "read_only": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "under_voltage",
+   "fieldtype": "Check",
+   "label": "Under-voltage",
+   "read_only": 1
+  },
+  {
+   "fieldname": "throttled",
+   "fieldtype": "Check",
+   "label": "Throttled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mem_free_mb",
+   "fieldtype": "Int",
+   "label": "Free Memory (MB)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "disk_free_mb",
+   "fieldtype": "Int",
+   "label": "Free Disk (MB)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "load_1m",
+   "fieldtype": "Float",
+   "label": "Load (1 min)",
+   "read_only": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "uptime_s",
+   "fieldtype": "Int",
+   "label": "Uptime (s)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "wifi_dbm",
+   "fieldtype": "Int",
+   "label": "Wi-Fi Signal (dBm)",
    "read_only": 1
   },
   {

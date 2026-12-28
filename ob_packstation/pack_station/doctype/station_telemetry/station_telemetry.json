@@ -1,0 +1,115 @@
+{
+ "doctype": "DocType",
+ "name": "Station Telemetry",
+ "module": "Pack Station",
+ "creation": "2026-12-28 12:00:00.000000",
+ "modified": "2026-12-28 12:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "in_create": 1,
+ "autoname": "hash",
+ "field_order": [
+  "station",
+  "recorded_at",
+  "cpu_temp_c",
+  "under_voltage",
+  "throttled",
+  "mem_free_mb",
+  "disk_free_mb",
+  "load_1m",
+  "uptime_s",
+  "wifi_dbm"
+ ],
+ "fields": [
+  {
+   "fieldname": "station",
+   "fieldtype": "Link",
+   "label": "Station",
+   "read_only": 1,
+   "options": "Pack Station",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "recorded_at",
+   "fieldtype": "Datetime",
+   "label": "Recorded At",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "cpu_temp_c",
+   "fieldtype": "Float",
+   "label": "CPU Temperature (\u00b0C)",
+   "read_only": 1,
+   "in_list_view": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "under_voltage",
+   "fieldtype": "Check",
+   "label": "Under-voltage",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "throttled",
+   "fieldtype": "Check",
+   "label": "Throttled",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mem_free_mb",
+   "fieldtype": "Int",
+   "label": "Free Memory (MB)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "disk_free_mb",
+   "fieldtype": "Int",
+   "label": "Free Disk (MB)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "load_1m",
+   "fieldtype": "Float",
+   "label": "Load (1 min)",
+   "read_only": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "uptime_s",
+   "fieldtype": "Int",
+   "label": "Uptime (s)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "wifi_dbm",
+   "fieldtype": "Int",
+   "label": "Wi-Fi Signal (dBm)",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Pack Station Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "recorded_at",
+ "sort_order": "DESC",
+ "states": []
+}

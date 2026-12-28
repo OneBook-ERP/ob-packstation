@@ -11,8 +11,13 @@ frappe.pages["roll-inward"].on_page_load = function (wrapper) {
 	const big = "height:56px;font-size:1.3rem";
 	const body = $(`
 		<div style="max-width:720px;margin:0 auto;padding:16px">
-			<input type="text" class="form-control scan" style="${big}" autocomplete="off"
-				placeholder="${__("Scan roll barcode")}">
+			<div style="display:flex;gap:8px">
+				<input type="search" class="form-control scan" style="${big};flex:1" autocomplete="off"
+					placeholder="${__("Scan roll barcode")}">
+				<button type="button" class="btn btn-default camera" style="height:56px" title="${__("Scan with camera")}">
+					${frappe.utils.icon("scan-line", "md")}
+				</button>
+			</div>
 			<div class="result" style="margin-top:12px"></div>
 			<div class="roll" style="display:none;margin-top:16px">
 				<h4 class="title"></h4>
@@ -59,15 +64,25 @@ frappe.pages["roll-inward"].on_page_load = function (wrapper) {
 		body.find(".gross").focus();
 	}
 
-	scan.on("keydown", (event) => {
-		if (event.key !== "Enter" || !scan.val().trim()) return;
+	function lookup(code) {
 		say("");
-		const code = scan.val();
 		clear();
 		frappe.call({
 			method: "ob_packstation.roll_inward.scan_roll",
 			args: { code },
 			callback: ({ message }) => message && show(message),
+		});
+	}
+
+	scan.on("keydown", (event) => {
+		if (event.key === "Enter" && scan.val().trim()) lookup(scan.val());
+	});
+
+	body.find(".camera").on("click", () => {
+		new frappe.ui.Scanner({
+			dialog: true,
+			multiple: false,
+			on_scan: (data) => data && data.decodedText && lookup(data.decodedText),
 		});
 	});
 

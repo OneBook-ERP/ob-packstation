@@ -293,6 +293,7 @@ doc_events = {
 }
 
 scheduler_events = {
+	"daily": ["ob_packstation.telemetry.clear_old_samples"],
 	"cron": {
 		"*/5 * * * *": [
 			"ob_packstation.stock_posting.sweep_pending",

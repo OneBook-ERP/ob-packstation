@@ -6,6 +6,7 @@ from frappe import _
 from frappe.exceptions import DuplicateEntryError
 from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
+from ob_packstation import telemetry as telemetry_health
 from ob_packstation import credentials, roll_run, shift_run, status_log, stock_posting
 from ob_packstation.item_standards import weighing_standards
 
@@ -212,7 +213,7 @@ SYNC_PENDING_LIMIT = 1_000_000_000
 
 @frappe.whitelist()
 def get_station_config(
-	sync_pending=None, scale_state=None, printer_state=None, software_version=None
+	sync_pending=None, scale_state=None, printer_state=None, software_version=None, **readings
 ) -> dict:
 	"""Configuration of the calling user's pack station.
 
@@ -232,7 +233,9 @@ def get_station_config(
 			"software_version": software_version,
 		}
 	)
-	changed = changed_telemetry(station, telemetry)
+	health = telemetry_health.read_health(readings)
+	log_health(station.name, health)
+	changed = changed_telemetry(station, {**telemetry, **health})
 	touch_station(station, changed, log_contact=False)
 	log_pull(station.name, telemetry)
 	standards = weighing_standards(config_items(station))
@@ -296,6 +299,16 @@ def touch_station(station: frappe._dict, values: dict | None = None, log_contact
 
 
 STATUS_LOG_SAVEPOINT = "station_status_log"
+
+
+def log_health(station: str, health: dict):
+	"""Sample and alert; like log_pull, a failure is logged and never fails the config pull."""
+	frappe.db.savepoint(STATUS_LOG_SAVEPOINT)
+	try:
+		telemetry_health.record_health(station, health)
+	except Exception:
+		frappe.db.rollback(save_point=STATUS_LOG_SAVEPOINT)
+		frappe.log_error(title="Station telemetry not recorded")
 
 
 def log_pull(station: str, telemetry: dict):
