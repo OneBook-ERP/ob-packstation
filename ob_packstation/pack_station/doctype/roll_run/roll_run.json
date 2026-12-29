@@ -3,7 +3,7 @@
  "name": "Roll Run",
  "module": "Pack Station",
  "creation": "2026-12-28 21:00:00.000000",
- "modified": "2026-12-28 21:00:00.000000",
+ "modified": "2026-12-29 11:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -17,6 +17,7 @@
   "batch_no",
   "workstation",
   "item",
+  "job_card",
   "foil_item",
   "warehouse",
   "started_on",
@@ -74,6 +75,13 @@
    "read_only": 1,
    "options": "Item",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "job_card",
+   "fieldtype": "Link",
+   "options": "Job Card",
+   "label": "Job Card",
+   "read_only": 1
   },
   {
    "fieldname": "foil_item",

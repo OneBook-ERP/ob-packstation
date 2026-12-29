@@ -1,0 +1,111 @@
+{
+ "doctype": "DocType",
+ "name": "Loose Count",
+ "module": "Pack Station",
+ "creation": "2026-12-29 10:00:00.000000",
+ "modified": "2026-12-29 10:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "engine": "InnoDB",
+ "in_create": 1,
+ "autoname": "field:uid",
+ "field_order": [
+  "uid",
+  "station",
+  "counted_at",
+  "operator",
+  "item",
+  "packs_weight_g",
+  "pieces_weight_g",
+  "roll_run"
+ ],
+ "fields": [
+  {
+   "fieldname": "uid",
+   "fieldtype": "Data",
+   "label": "UID",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "station",
+   "fieldtype": "Link",
+   "label": "Station",
+   "read_only": 1,
+   "options": "Pack Station",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "counted_at",
+   "fieldtype": "Datetime",
+   "label": "Counted At",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "operator",
+   "fieldtype": "Link",
+   "label": "Counted By",
+   "read_only": 1,
+   "options": "Pack Operator",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Item",
+   "read_only": 1,
+   "options": "Item"
+  },
+  {
+   "fieldname": "packs_weight_g",
+   "fieldtype": "Int",
+   "label": "Loose Packs (g)",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "pieces_weight_g",
+   "fieldtype": "Int",
+   "label": "Loose Pieces (g)",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "roll_run",
+   "fieldtype": "Link",
+   "label": "Roll Run",
+   "read_only": 1,
+   "options": "Roll Run"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Pack Station Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Pack Station User",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "counted_at",
+ "sort_order": "DESC",
+ "states": []
+}

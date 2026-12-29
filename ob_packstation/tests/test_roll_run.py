@@ -6,7 +6,7 @@ from frappe.exceptions import ValidationError
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
-from ob_packstation.api import receive_carton
+from ob_packstation.api import get_station_config, receive_carton
 from ob_packstation.roll_run import board, close_run, reconcile, scan_roll, start_run
 from ob_packstation.stock_posting import post_carton
 from ob_packstation.tests import roll_setup
@@ -36,11 +36,12 @@ class TestRollRun(PostingFixtures, IntegrationTestCase):
 	def start(self, roll=ROLL, weight="100"):
 		return start_run(roll, self.machine, self.item, weight_kg=weight, foil_item=self.foil)["run"]
 
-	def send_box(self, grams=(500, 500)):
+	def send_box(self, grams=(500, 500), first_pack=None):
 		self.sequence += 1
 		code = f"PSP1-{self.sequence:06d}"
 		stamp = add_to_date(now_datetime(), seconds=1).strftime("%Y-%m-%dT%H:%M:%S")
 		packs = [{"sequence": n + 1, "weight_grams": g, "weighed_at": stamp} for n, g in enumerate(grams)]
+		packs[0].update(first_pack or {})
 		frappe.set_user(self.user)
 		with patch("ob_packstation.stock_posting.start_job"):
 			receive_carton(
@@ -128,3 +129,41 @@ class TestRollRun(PostingFixtures, IntegrationTestCase):
 	def test_the_board_lists_the_machines_with_a_station(self):
 		frappe.set_user(roll_setup.user_with_role("Pack Station User"))
 		self.assertIn(self.machine, board()["machines"])
+
+	def test_the_station_is_told_its_limits_and_the_open_roll(self):
+		frappe.db.set_single_value("Pack Station Settings", "allow_weight_per_roll", 3)
+		frappe.db.set_single_value("Pack Station Settings", "allow_weight_extra_g", 25)
+		frappe.db.set_single_value("Pack Station Settings", "reprint_limit_per_shift", 2)
+		frappe.clear_document_cache("Pack Station Settings", "Pack Station Settings")
+		run = self.start()
+		frappe.set_user(self.user)
+		message = get_station_config()
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			(message["allow_weight_per_roll"], message["allow_weight_extra_g"], message["reprint_limit_per_shift"]),
+			(3, 25, 2),
+		)
+		self.assertEqual(message["roll"], {"name": run, "batch_no": ROLL, "job_card": None})
+		self.assertIsInstance(message["shifts"], list)
+
+	def test_no_roll_on_the_machine_is_told_as_none(self):
+		frappe.set_user(self.user)
+		message = get_station_config()
+		frappe.set_user("Administrator")
+		self.assertIsNone(message["roll"])
+
+	def test_a_pack_allowed_outside_the_range_is_kept_with_its_reason(self):
+		self.start()
+		frappe.get_doc(
+			{"doctype": "Pack Operator", "operator_id": "PSP-SUP", "full_name": "Sup", "role": "Supervisor"}
+		).insert(ignore_permissions=True, ignore_mandatory=True)
+		code = self.send_box(
+			grams=(525, 500),
+			first_pack={"override_reason": "Material variation", "override_supervisor": "PSP-SUP"},
+		)
+		allowed, ordinary = frappe.get_doc("Carton", code).packs
+		self.assertEqual(
+			(allowed.allowed, allowed.allowed_reason, allowed.allowed_supervisor),
+			(1, "Material variation", "PSP-SUP"),
+		)
+		self.assertEqual((ordinary.allowed, ordinary.allowed_reason or ""), (0, ""))

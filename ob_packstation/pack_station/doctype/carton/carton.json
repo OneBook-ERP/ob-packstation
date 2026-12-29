@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-28 21:00:00.000000",
+ "modified": "2026-12-29 11:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -60,7 +60,8 @@
   "stock_attempts",
   "packs_section",
   "packs",
-  "roll_run"
+  "roll_run",
+  "job_card"
  ],
  "fields": [
   {
@@ -420,6 +421,13 @@
    "options": "Roll Run",
    "read_only": 1,
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "job_card",
+   "fieldtype": "Link",
+   "options": "Job Card",
+   "label": "Job Card",
+   "read_only": 1
   }
  ],
  "permissions": [

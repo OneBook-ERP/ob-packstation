@@ -206,7 +206,7 @@ class TestPackStationReports(IntegrationTestCase):
 		for folder, doctype, names in (
 			("number_card", "Number Card", set(CARDS) | SHIFT_CARDS),
 			("dashboard_chart", "Dashboard Chart", set(CHARTS) | SHIFT_CHARTS),
-			("report", "Report", set(REPORTS) | SHIFT_REPORTS),
+			("report", "Report", set(REPORTS) | SHIFT_REPORTS | {"Loose Carry Forward"}),
 		):
 			files = sorted(os.listdir(os.path.join(MODULE_PATH, folder)))
 			shipped = [name for name in files if not name.startswith("_")]

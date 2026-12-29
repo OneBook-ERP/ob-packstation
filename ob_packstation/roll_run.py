@@ -68,6 +68,47 @@ def running_rolls() -> list[str]:
 	return frappe.get_all(RUN, filters={"status": RUNNING}, pluck="batch_no")
 
 
+def needs_job_card() -> bool:
+	return settings_value("packing_basis") == "Job Card"
+
+
+@frappe.whitelist()
+def open_job_cards(workstation: str) -> list:
+	"""The job cards a roll on this machine may be packed against. Read here because floor users
+	have no manufacturing rights."""
+	frappe.only_for(RUN_ROLES)
+	return frappe.get_all(
+		"Job Card",
+		filters={
+			"workstation": workstation,
+			"docstatus": 0,
+			"status": ["not in", ["Completed", "Cancelled", "On Hold"]],
+		},
+		fields=["name", "production_item", "work_order", "for_quantity", "total_completed_qty"],
+		order_by="creation asc",
+	)
+
+
+def report_to_job_card(run, qty: float) -> str | None:
+	"""Add the boxed quantity to the roll's job card as a time log. A refusal (more than the card
+	allows, say) is returned as text: it never keeps the roll from closing."""
+	if not run.job_card or not qty:
+		return None
+	frappe.db.savepoint("job_card")
+	try:
+		with run_as(posting_user()):
+			card = frappe.get_doc("Job Card", run.job_card)
+			card.append(
+				"time_logs", {"from_time": run.started_on, "to_time": now_datetime(), "completed_qty": qty}
+			)
+			card.save()
+	except Exception as error:
+		frappe.db.rollback(save_point="job_card")
+		frappe.clear_messages()
+		return cstr(error)
+	return None
+
+
 @frappe.whitelist(methods=["POST"])
 def start_run(
 	batch_no: str,
@@ -75,6 +116,7 @@ def start_run(
 	item: str,
 	weight_kg: str | float | None = None,
 	foil_item: str | None = None,
+	job_card: str | None = None,
 ) -> dict:
 	frappe.only_for(RUN_ROLES)
 	batch_no = cstr(batch_no).strip().upper()
@@ -92,6 +134,13 @@ def start_run(
 		frappe.throw(_("{0} is still running roll {1}; close it first").format(workstation, busy))
 	if frappe.db.exists(RUN, {"batch_no": batch_no}):
 		frappe.throw(_("Roll {0} has already been run").format(batch_no))
+	if needs_job_card():
+		card = next((row for row in open_job_cards(workstation) if row.name == job_card), None)
+		if not card:
+			frappe.throw(_("Choose an open job card of {0}").format(workstation))
+		item = card.production_item
+	else:
+		job_card = None
 	entered = optional_kg(weight_kg)
 	if frappe.db.exists("Batch", batch_no):
 		foil_item = frappe.db.get_value("Batch", batch_no, "item")
@@ -110,6 +159,7 @@ def start_run(
 			"batch_no": batch_no,
 			"workstation": workstation,
 			"item": item,
+			"job_card": job_card,
 			"foil_item": foil_item,
 			"warehouse": warehouse,
 			"our_net_kg": our_net,
@@ -259,7 +309,7 @@ def close_run(
 	cartons = frappe.get_all(
 		"Carton",
 		filters={"roll_run": run, "status": "Closed"},
-		fields=["name", "total_weight_grams", "stock_status"],
+		fields=["name", "total_weight_grams", "stock_status", "qty"],
 	)
 	waiting = [carton.name for carton in cartons if carton.stock_status in UNPOSTED]
 	if waiting:
@@ -293,7 +343,9 @@ def close_run(
 	)
 	doc.save(ignore_permissions=True)
 	frappe.db.set_value("Batch", doc.batch_no, "roll_status", "Consumed")
-	return doc.as_dict()
+	closed = doc.as_dict()
+	closed["job_card_error"] = report_to_job_card(doc, sum(cint(carton.qty) for carton in cartons))
+	return closed
 
 
 def issue_remainder(run) -> str | None:
@@ -326,4 +378,5 @@ def board() -> dict:
 	machines = frappe.get_all(
 		"Pack Station", filters={"enabled": 1, "workstation": ["is", "set"]}, pluck="workstation"
 	)
-	return {"running": running, "closed": closed, "machines": sorted(set(machines))}
+	basis = settings_value("packing_basis") or "Item"
+	return {"running": running, "closed": closed, "machines": sorted(set(machines)), "basis": basis}

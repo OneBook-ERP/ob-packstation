@@ -35,6 +35,12 @@ NO_BOX_SETTINGS = {
 	"box_hold_seconds": 3,
 }
 
+# What a station is told when no supervisor limit, shift or roll is set up.
+NO_LIMITS = {
+	"allow_weight_per_roll": 0, "allow_weight_extra_g": 20, "reprint_limit_per_shift": 0,
+	"shifts": [], "needs_job_card": False, "roll": None,
+}
+
 
 class TestStationApi(IntegrationTestCase):
 	def setUp(self):
@@ -133,6 +139,7 @@ class TestStationApi(IntegrationTestCase):
 
 	def test_get_station_config_returns_item_master_values(self):
 		config = get_station_config()
+		self.assertIsInstance(config.pop("shifts"), list)  # whatever shifts the site has
 		self.assertEqual(
 			config,
 			{
@@ -140,6 +147,7 @@ class TestStationApi(IntegrationTestCase):
 				**self.default_item_config(),
 				"default_item": self.item,
 				"items": [self.default_item_config()],
+				**{key: value for key, value in NO_LIMITS.items() if key != "shifts"},
 			},
 		)
 
@@ -194,7 +202,7 @@ class TestStationApi(IntegrationTestCase):
 		for key in ("item", "item_name", *OLD_KEYS[2:], *BOX_KEYS):
 			self.assertEqual(config[key], config["items"][0][key], key)
 		self.assertEqual(config["default_item"], self.item)
-		self.assertEqual(list(config), ["station_code", *list(expected)[1:]])
+		self.assertEqual(list(config), ["station_code", *list(expected)[1:], *NO_LIMITS])
 
 	def test_get_station_config_keeps_every_old_key(self):
 		self.make_contract_station()

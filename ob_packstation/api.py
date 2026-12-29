@@ -4,10 +4,10 @@ from zoneinfo import ZoneInfo
 import frappe
 from frappe import _
 from frappe.exceptions import DuplicateEntryError
-from frappe.utils import get_datetime, get_system_timezone, now_datetime, strip_html_tags
+from frappe.utils import cint, get_datetime, get_system_timezone, now_datetime, strip_html_tags
 
-from ob_packstation import telemetry as telemetry_health
 from ob_packstation import credentials, roll_run, shift_run, status_log, stock_posting
+from ob_packstation import telemetry as telemetry_health
 from ob_packstation.item_standards import weighing_standards
 
 LOOKUP_FIELDS = [
@@ -244,6 +244,24 @@ def get_station_config(
 		**item_config(station, standards),
 		"default_item": station.item,
 		"items": station_items(station, standards),
+		**station_limits(station),
+	}
+
+
+def station_limits(station: frappe._dict) -> dict:
+	"""What the station may allow on its own, the shifts it counts them in, and the open roll."""
+	settings = frappe.get_cached_doc("Pack Station Settings")
+	run = station.workstation and frappe.db.get_value(
+		"Roll Run", {"workstation": station.workstation, "status": "Running"}, ["name", "batch_no", "job_card"],
+		as_dict=True,
+	)
+	return {
+		"allow_weight_per_roll": cint(settings.allow_weight_per_roll),
+		"allow_weight_extra_g": cint(settings.allow_weight_extra_g),
+		"reprint_limit_per_shift": cint(settings.reprint_limit_per_shift),
+		"shifts": [{"from_time": str(row.from_time), "to_time": str(row.to_time)} for row in settings.shifts],
+		"needs_job_card": settings.packing_basis == "Job Card",
+		"roll": {"name": run.name, "batch_no": run.batch_no, "job_card": run.job_card} if run else None,
 	}
 
 
@@ -279,6 +297,48 @@ def receive_carton(carton) -> dict:
 		"label_status": stored.label_status,
 		"box_weighed": bool(stored.box_weighed),
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def receive_loose(count) -> dict:
+	"""Store a station's loose count once; the same uid posted again changes nothing."""
+	payload = frappe.parse_json(count)
+	station = get_calling_station()
+	if payload.get("station_code") != station.station_code:
+		raise frappe.PermissionError(_("Loose count belongs to another pack station"))
+	uid = payload.get("uid")
+	if not isinstance(uid, str) or not uid or len(uid) > 140:
+		frappe.throw(_("A loose count needs a uid"), frappe.ValidationError)
+	weights = {}
+	for key in ("packs_weight_g", "pieces_weight_g"):
+		value = payload.get(key)
+		if not is_number(value) or value < 0:
+			frappe.throw(_("{0} must be a weight in grams").format(key), frappe.ValidationError)
+		weights[key] = cint(value)
+	if not frappe.db.exists("Loose Count", uid):
+		links = {
+			field: payload.get(key) if payload.get(key) and frappe.db.exists(doctype, payload.get(key)) else None
+			for field, key, doctype in (
+				("operator", "operator_id", "Pack Operator"),
+				("item", "item", "Item"),
+				("roll_run", "roll_run", "Roll Run"),
+			)
+		}
+		try:
+			frappe.get_doc(
+				{
+					"doctype": "Loose Count",
+					"uid": uid,
+					"station": station.name,
+					"counted_at": to_system_datetime(payload.get("counted_at"), "counted_at"),
+					**links,
+					**weights,
+				}
+			).insert(ignore_permissions=True)
+		except DuplicateEntryError:
+			pass
+	touch_station(station)
+	return {"uid": uid}
 
 
 def touch_station(station: frappe._dict, values: dict | None = None, log_contact: bool = True):
@@ -467,6 +527,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			"item_differs_from_station": int(listed is None),
 			"review_note": note,
 			"roll_run": run,
+			"job_card": run and frappe.db.get_value("Roll Run", run, "job_card"),
 			**operators,
 			"received_at": now_datetime(),
 			"packs": [
@@ -474,6 +535,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 					"sequence": pack["sequence"],
 					"weight_grams": pack["weight_grams"],
 					"weighed_at": to_system_datetime(pack.get("weighed_at"), "weighed_at"),
+					**read_pack_override(pack),
 				}
 				for pack in payload["packs"]
 			],
@@ -555,6 +617,19 @@ def box_notes(box: dict, net: int, override: bool) -> list[str]:
 			)
 		)
 	return notes
+
+
+def read_pack_override(pack: dict) -> dict:
+	"""The row values of a pack a supervisor counted outside its range; empty for an ordinary one."""
+	reason, supervisor = pack.get("override_reason"), pack.get("override_supervisor")
+	if not isinstance(reason, str) or not reason.strip():
+		return {}
+	known = isinstance(supervisor, str) and frappe.db.exists("Pack Operator", supervisor)
+	return {
+		"allowed": 1,
+		"allowed_reason": (plain_text(reason) or NO_TEXT_REASON)[:140],
+		"allowed_supervisor": supervisor if known else None,
+	}
 
 
 def read_override(payload: dict) -> tuple[dict, list[str]]:

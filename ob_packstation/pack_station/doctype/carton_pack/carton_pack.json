@@ -3,7 +3,7 @@
  "name": "Carton Pack",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-08 00:00:00.000000",
+ "modified": "2026-12-29 10:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -11,7 +11,10 @@
  "field_order": [
   "sequence",
   "weight_grams",
-  "weighed_at"
+  "weighed_at",
+  "allowed",
+  "allowed_reason",
+  "allowed_supervisor"
  ],
  "fields": [
   {
@@ -33,6 +36,27 @@
    "fieldtype": "Datetime",
    "label": "Weighed At",
    "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "allowed",
+   "fieldtype": "Check",
+   "label": "Allowed Outside Range",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "allowed_reason",
+   "fieldtype": "Data",
+   "label": "Reason",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "allowed_supervisor",
+   "fieldtype": "Link",
+   "options": "Pack Operator",
+   "label": "Allowed By",
    "read_only": 1
   }
  ],

@@ -3,7 +3,7 @@
  "name": "Pack Station Settings",
  "module": "Pack Station",
  "creation": "2026-12-09 00:00:00.000000",
- "modified": "2026-12-13 10:00:00.000000",
+ "modified": "2026-12-29 11:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -32,6 +32,11 @@
   "box_weighing_section",
   "default_pack_hold_seconds",
   "default_box_hold_seconds",
+  "limits_section",
+  "allow_weight_per_roll",
+  "allow_weight_extra_g",
+  "reprint_limit_per_shift",
+  "packing_basis",
   "roll_section",
   "receipt_tolerance_kg",
   "claim_days"
@@ -197,6 +202,42 @@
    "label": "Default Box Hold (s)",
    "default": "3",
    "description": "Seconds the closed box must stay steady in range (1 to 30). An item may override it."
+  },
+  {
+   "fieldname": "limits_section",
+   "fieldtype": "Section Break",
+   "label": "Supervisor Limits"
+  },
+  {
+   "fieldname": "allow_weight_per_roll",
+   "fieldtype": "Int",
+   "label": "Allowed Out-of-range Packs per Roll",
+   "default": "0",
+   "non_negative": 1,
+   "description": "0 hides the Allow weight button on the station"
+  },
+  {
+   "fieldname": "allow_weight_extra_g",
+   "fieldtype": "Int",
+   "label": "Allowed Extra beyond Tolerance (g)",
+   "default": "20",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "reprint_limit_per_shift",
+   "fieldtype": "Int",
+   "label": "Label Reprints per Shift",
+   "default": "0",
+   "non_negative": 1,
+   "description": "Per station. 0: no limit"
+  },
+  {
+   "fieldname": "packing_basis",
+   "fieldtype": "Select",
+   "label": "Packing Basis",
+   "options": "Item\nJob Card",
+   "default": "Item",
+   "description": "Job Card: a roll starts only on an open job card of the machine, and the station packs only then"
   },
   {
    "fieldname": "roll_section",
