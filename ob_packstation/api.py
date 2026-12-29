@@ -578,7 +578,8 @@ def read_box(payload: dict) -> tuple[dict, list[str]]:
 	if gross is None or gross <= 0:
 		frappe.throw(_("A weighed box needs a gross_weight_grams above 0"), frappe.ValidationError)
 	values.update(gross_weight_grams=round(gross), expected_gross_grams=round(expected) if expected else None)
-	notes = box_notes(values, sum(pack["weight_grams"] for pack in payload["packs"]), override)
+	net = sum(pack["weight_grams"] for pack in payload["packs"])
+	notes = box_notes(values, net, override, read_box_limits(payload))
 	if override:
 		override_values, override_notes = read_override(payload)
 		values.update(override_values)
@@ -594,7 +595,18 @@ def read_flag(payload: dict, key: str) -> bool:
 	return bool(value)
 
 
-def box_notes(box: dict, net: int, override: bool) -> list[str]:
+def read_box_limits(payload: dict) -> dict:
+	"""The fixed box limit the station judged by; empty when the item has none."""
+	keys = ("box_min_weight_grams", "box_max_weight_grams")
+	limits = {key: payload.get(key) for key in keys}
+	if all(value is None for value in limits.values()):
+		return {}
+	if not all(is_number(value) and 0 <= value <= BOX_NUMBER_MAX for value in limits.values()):
+		frappe.throw(_("{0} and {1} must be numbers").format(*keys), frappe.ValidationError)
+	return {key: round(value) for key, value in limits.items()}
+
+
+def box_notes(box: dict, net: int, override: bool, limits: dict | None = None) -> list[str]:
 	"""Review notes for a weighed box: an expected gross that is not net plus packing, and a box
 	outside its window that no supervisor accepted."""
 	notes = []
@@ -610,7 +622,15 @@ def box_notes(box: dict, net: int, override: bool) -> list[str]:
 			_("Expected box weight {0} g is not net {1} g + packing {2} g").format(expected, net, packing)
 		)
 	window_centre = expected or net + packing
-	if not override and abs(gross - window_centre) > box["box_tolerance_grams"]:
+	if limits:
+		low, high = limits["box_min_weight_grams"], limits["box_max_weight_grams"]
+		if not override and not low <= gross <= high:
+			notes.append(
+				_("Box weight {0} g is outside {1} g to {2} g without a supervisor override").format(
+					gross, low, high
+				)
+			)
+	elif not override and abs(gross - window_centre) > box["box_tolerance_grams"]:
 		notes.append(
 			_("Box weight {0} g is outside {1} g ± {2} g without a supervisor override").format(
 				gross, window_centre, box["box_tolerance_grams"]

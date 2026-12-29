@@ -12,6 +12,7 @@ PACK_HOLD_RANGE = (1, 60)
 BOX_HOLD_RANGE = (1, 30)
 PACKING_WEIGHT_RANGE = (0, 20000)
 BOX_TOLERANCE_RANGE = (10, 2000)  # 0 = box weigh off
+BOX_LIMIT_MAX = 100_000
 
 
 def weighing_standards(items: list[str]) -> dict[str, dict]:
@@ -29,6 +30,10 @@ def weighing_standards(items: list[str]) -> dict[str, dict]:
 			"pack_hold_seconds": cint(row.get("pack_hold_seconds")) or pack_default,
 			"box_hold_seconds": cint(row.get("box_hold_seconds")) or box_default,
 		}
+		# A fixed box limit is only sent for an item that has one.
+		if cint(row.get("box_max_weight_grams")):
+			found[item]["box_min_weight_grams"] = cint(row.get("box_min_weight_grams"))
+			found[item]["box_max_weight_grams"] = cint(row.get("box_max_weight_grams"))
 	return found
 
 
@@ -65,6 +70,13 @@ def validate_standard_rows(settings) -> None:
 	for row in settings.get("item_standards") or []:
 		for field, bounds, label in checks:
 			throw_unless_within(cint(row.get(field)), bounds, _("{0}: {1}").format(row.item, label))
+		low, high = cint(row.get("box_min_weight_grams")), cint(row.get("box_max_weight_grams"))
+		if (low or high) and not 0 < low < high <= BOX_LIMIT_MAX:
+			frappe.throw(
+				_("{0}: give both Box Min Weight and Box Max Weight, the minimum below the maximum").format(
+					row.item
+				)
+			)
 
 
 def box_tolerances(settings) -> dict[str, int]:

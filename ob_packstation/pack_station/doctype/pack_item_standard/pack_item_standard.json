@@ -3,7 +3,7 @@
  "name": "Pack Item Standard",
  "module": "Pack Station",
  "creation": "2026-12-10 09:00:00.000000",
- "modified": "2026-12-12 09:00:00.000000",
+ "modified": "2026-12-29 21:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -14,6 +14,8 @@
   "ratio",
   "packing_weight_grams",
   "box_tolerance_grams",
+  "box_min_weight_grams",
+  "box_max_weight_grams",
   "pack_hold_seconds",
   "box_hold_seconds"
  ],
@@ -48,6 +50,22 @@
    "in_list_view": 1,
    "non_negative": 1,
    "description": "0: box weigh off for the item. Otherwise 10 to 2000, below the lightest accepted pack on every enabled station."
+  },
+  {
+   "fieldname": "box_min_weight_grams",
+   "fieldtype": "Int",
+   "label": "Box Min Weight (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "Optional fixed limit for the whole box. With both set, the box is accepted between them and Box Tolerance is not used."
+  },
+  {
+   "fieldname": "box_max_weight_grams",
+   "fieldtype": "Int",
+   "label": "Box Max Weight (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "Blank: the box is checked against packs + Packing Weight, within Box Tolerance."
   },
   {
    "fieldname": "pack_hold_seconds",
