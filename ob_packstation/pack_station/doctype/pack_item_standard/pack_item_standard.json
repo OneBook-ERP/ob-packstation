@@ -3,7 +3,7 @@
  "name": "Pack Item Standard",
  "module": "Pack Station",
  "creation": "2026-12-10 09:00:00.000000",
- "modified": "2026-12-29 21:00:00.000000",
+ "modified": "2026-12-29 22:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -12,6 +12,8 @@
  "field_order": [
   "item",
   "ratio",
+  "pack_min_weight_grams",
+  "pack_max_weight_grams",
   "packing_weight_grams",
   "box_tolerance_grams",
   "box_min_weight_grams",
@@ -34,6 +36,22 @@
    "label": "Input to Output Ratio (blank: site default)",
    "in_list_view": 1,
    "precision": "3"
+  },
+  {
+   "fieldname": "pack_min_weight_grams",
+   "fieldtype": "Int",
+   "label": "Pack Min Weight (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "Optional. With both set, a pack is counted between them, in place of the station's Target and Tolerance."
+  },
+  {
+   "fieldname": "pack_max_weight_grams",
+   "fieldtype": "Int",
+   "label": "Pack Max Weight (g)",
+   "in_list_view": 1,
+   "non_negative": 1,
+   "description": "Blank: the station's Target and Tolerance apply."
   },
   {
    "fieldname": "packing_weight_grams",

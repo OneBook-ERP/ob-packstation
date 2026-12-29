@@ -1,4 +1,5 @@
 import math
+from datetime import date
 from zoneinfo import ZoneInfo
 
 import frappe
@@ -169,12 +170,19 @@ ITEM_SETTINGS = ["target_weight_grams", "tolerance_grams", "packs_per_carton", "
 
 def item_config(row, standards: dict[str, dict]) -> dict:
 	"""One item the station may pack: the old single-item keys, then its resolved box settings."""
-	return {
+	standard = dict(standards[row.item])
+	config = {
 		"item": row.item,
 		"item_name": frappe.db.get_value("Item", row.item, "item_name"),
 		**{field: row.get(field) for field in ITEM_SETTINGS},
-		**standards[row.item],
 	}
+	high = standard.pop("pack_max_weight_grams", 0)
+	low = standard.pop("pack_min_weight_grams", 0)
+	if high:
+		# The station counts a target +- tolerance: an odd-width range opens 1 g lower.
+		target = (low + high) // 2
+		config.update(target_weight_grams=target, tolerance_grams=high - target)
+	return {**config, **standard}
 
 
 def station_items(station: frappe._dict, standards: dict[str, dict] | None = None) -> list[dict]:
@@ -259,7 +267,10 @@ def station_limits(station: frappe._dict) -> dict:
 		"allow_weight_per_roll": cint(settings.allow_weight_per_roll),
 		"allow_weight_extra_g": cint(settings.allow_weight_extra_g),
 		"reprint_limit_per_shift": cint(settings.reprint_limit_per_shift),
-		"shifts": [{"from_time": str(row.from_time), "to_time": str(row.to_time)} for row in settings.shifts],
+		"shifts": [
+			{"from_time": str(row.from_time), "to_time": str(row.to_time), "shift_name": row.shift_name}
+			for row in settings.shifts
+		],
 		"needs_job_card": settings.packing_basis == "Job Card",
 		"roll": {"name": run.name, "batch_no": run.batch_no, "job_card": run.job_card} if run else None,
 	}
@@ -502,6 +513,59 @@ def build_review_note(payload: dict, station: frappe._dict, listed: dict | None)
 	return "\n".join(notes)
 
 
+@frappe.whitelist()
+def receive_shift_close(shift) -> dict:
+	"""Store a station's shift close once; the same uid posted again changes nothing."""
+	payload = frappe.parse_json(shift)
+	station = get_calling_station()
+	if payload.get("station_code") != station.station_code:
+		raise frappe.PermissionError(_("Shift close belongs to another pack station"))
+	uid = payload.get("uid")
+	if not isinstance(uid, str) or not uid or len(uid) > 140:
+		frappe.throw(_("A shift close needs a uid"), frappe.ValidationError)
+	name, date = read_station_shift(payload)
+	if not name:
+		frappe.throw(_("A shift close needs its shift name and date"), frappe.ValidationError)
+	counts = {}
+	for key in ("boxes", "packs", "pieces", "total_weight_grams"):
+		value = payload.get(key)
+		if not is_number(value) or value < 0:
+			frappe.throw(_("{0} must be a count").format(key), frappe.ValidationError)
+		counts[key] = cint(value)
+	if not frappe.db.exists("Station Shift Close", uid):
+		operator = payload.get("closed_by_id")
+		try:
+			frappe.get_doc(
+				{
+					"doctype": "Station Shift Close",
+					"uid": uid,
+					"station": station.name,
+					"shift_name": name,
+					"shift_date": date,
+					"started_at": to_system_datetime(payload.get("started_at"), "started_at"),
+					"closed_at": to_system_datetime(payload.get("closed_at"), "closed_at"),
+					"closed_by": operator if operator and frappe.db.exists("Pack Operator", operator) else None,
+					"closed_automatically": int(bool(payload.get("closed_automatically"))),
+					**counts,
+				}
+			).insert(ignore_permissions=True)
+		except DuplicateEntryError:
+			pass
+	touch_station(station)
+	return {"uid": uid}
+
+
+def read_station_shift(payload: dict) -> tuple[str | None, date | None]:
+	"""The shift name and date a station sent; (None, None) when absent or malformed."""
+	name, day = payload.get("shift_name"), payload.get("shift_date")
+	if not isinstance(name, str) or not name.strip() or not isinstance(day, str):
+		return None, None
+	try:
+		return name.strip()[:140], date.fromisoformat(day)
+	except ValueError:
+		return None, None
+
+
 def insert_carton(payload: dict, station: frappe._dict) -> bool:
 	"""Insert the carton; False when a concurrent post already created it.
 
@@ -546,6 +610,7 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 			**(label or {}),
 			**box,
 			"closed_at": closed_at,
+			**station_shift_fields(payload),
 		}
 	)
 	try:
@@ -553,6 +618,15 @@ def insert_carton(payload: dict, station: frappe._dict) -> bool:
 	except DuplicateEntryError:
 		return False
 	return True
+
+
+def station_shift_fields(payload: dict) -> dict:
+	"""The box number and shift the station counted this carton in; empty from an older station."""
+	name, day = read_station_shift(payload)
+	number = payload.get("box_no")
+	if not name or not is_number(number) or number < 1:
+		return {}
+	return {"box_no": cint(number), "station_shift": name, "station_shift_date": day}
 
 
 def read_box(payload: dict) -> tuple[dict, list[str]]:

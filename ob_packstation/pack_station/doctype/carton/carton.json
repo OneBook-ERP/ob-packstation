@@ -3,7 +3,7 @@
  "name": "Carton",
  "module": "Pack Station",
  "creation": "2026-12-08 00:00:00.000000",
- "modified": "2026-12-29 11:00:00.000000",
+ "modified": "2026-12-29 23:00:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "engine": "InnoDB",
@@ -42,6 +42,9 @@
   "label_skipped_by",
   "label_skip_reason",
   "closed_at",
+  "box_no",
+  "station_shift",
+  "station_shift_date",
   "received_at",
   "company",
   "warehouse",
@@ -427,6 +430,25 @@
    "fieldtype": "Link",
    "options": "Job Card",
    "label": "Job Card",
+   "read_only": 1
+  },
+  {
+   "fieldname": "box_no",
+   "fieldtype": "Int",
+   "label": "Box No",
+   "read_only": 1,
+   "in_list_view": 0
+  },
+  {
+   "fieldname": "station_shift",
+   "fieldtype": "Data",
+   "label": "Station Shift",
+   "read_only": 1
+  },
+  {
+   "fieldname": "station_shift_date",
+   "fieldtype": "Date",
+   "label": "Station Shift Date",
    "read_only": 1
   }
  ],

@@ -240,6 +240,16 @@ def open_run_for_late_carton(line: str):
 	return rows[0] if rows else None
 
 
+def shift_of(carton) -> tuple[str, date]:
+	"""(shift name, shift date) of a carton: what its station counted it in, when that is a shift
+	set up here, so a box packed before the station's shift close stays in it; else by the clock."""
+	if carton.get("station_shift") and carton.get("station_shift_date"):
+		for shift in get_settings().get("shifts") or []:
+			if shift.shift_name.strip().lower() == carton.station_shift.strip().lower():
+				return shift.shift_name, getdate(carton.station_shift_date)
+	return get_shift_for(carton.closed_at)
+
+
 def assign_to_shift_run(carton) -> str:
 	"""Put a carton in the run of its line, shift and date; the run's name.
 
@@ -249,7 +259,7 @@ def assign_to_shift_run(carton) -> str:
 	ValidationError when the station has no line, no shift covers the time, or the line has no open
 	run to take a late carton."""
 	line = line_of(carton)
-	shift, shift_date = get_shift_for(carton.closed_at)
+	shift, shift_date = shift_of(carton)
 	run = get_or_create_run(line, shift, shift_date)
 	late = 0
 	if run.status != OPEN:
